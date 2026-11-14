@@ -55,7 +55,7 @@ def add(layer: str, target: str, expect: str, actual: str, verdict: str, note: s
 def http(path: str, method: str = "GET", token: str | None = None, body: dict | None = None, timeout: int = 5):
     url = path if path.startswith("http") else MANIFEST["gateway"].rstrip("/") + path
     data = None
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": "application/json", "User-Agent": "conformance-runner/1.0"}
     if body is not None:
         data = json.dumps(body).encode()
         headers["Content-Type"] = "application/json"
@@ -157,7 +157,27 @@ def extract_paths(end: dict) -> list[str]:
 # ── 各层 ────────────────────────────────────────────────────────────────────
 
 
-def layer0() -> None:
+def _entry_origins() -> list[tuple[str, str | None]]:
+    """只读各端配置文件取入口值，不产生检查行（供模式判定提前用）。"""
+    out: list[tuple[str, str | None]] = []
+    for end in MANIFEST["ends"]:
+        val, _ev = extract_origin(end["origin"], end["root"])
+        out.append((end["id"], val))
+    return out
+
+
+def layer0(prod: bool = False, prod_origin: str | None = None) -> None:
+    if prod:
+        # 收工态（三端已回生产入口）：本机栈可不启动，L0 改为只读探测生产入口。
+        if prod_origin:
+            st, body, _ = http(prod_origin.rstrip("/") + "/health")
+            add("L0", "生产入口 /health", "200", f"{st}", "PASS" if st == 200 else "FAIL", prod_origin)
+        else:
+            add("L0", "生产入口 /health", "200", "(取不到统一入口)", "SKIP", "各端入口不一致")
+        add("L0", "本机 gateway/en0/fallback/looma", "—", "SKIP", "SKIP",
+            "生产态下本机栈可不启动；联调态复跑可得全量 L0")
+        return
+
     st, body, _ = http("/health")
     add("L0", "gateway /health", "200", f"{st}", "PASS" if st == 200 else "FAIL")
 
@@ -516,8 +536,12 @@ def main() -> int:
     if args.record and BASELINE.exists():
         BASELINE.unlink()
 
+    # 模式判定提前：只读配置文件，不产生检查行。三端同指本机网关 = 联调态，否则收工/生产态。
+    early_vals = [v for _, v in _entry_origins() if v]
+    prod = not (early_vals and len(set(early_vals)) == 1 and early_vals[0] == MANIFEST["gateway"])
+
     if "L0" in want:
-        layer0()
+        layer0(prod=prod, prod_origin=(early_vals[0] if prod and early_vals and len(set(early_vals)) == 1 else None))
     origin = None
     if "L1" in want:
         origins = layer1()
@@ -527,9 +551,16 @@ def main() -> int:
         layer2(origin if origin else MANIFEST["gateway"])
     token = None
     if "L4" in want:
-        token = layer4()
+        if prod:
+            add("L4", "夹具登录取 token", "—", "SKIP", "SKIP",
+                "生产态下夹具（register/login）会写现网数据，只读巡检另行执行")
+        else:
+            token = layer4()
     if "L6" in want:
-        layer6(token)
+        if prod:
+            add("L6", "身份面", "—", "SKIP", "SKIP", "依赖 L4 token（生产态随 L4 跳过）")
+        else:
+            layer6(token)
     if "L5" in want:
         layer5()
 
