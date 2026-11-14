@@ -83,6 +83,9 @@ python3 run.py --record        # 重新记录 baseline（接口行为基线）
 3. **鸿蒙编译与签名**：需 DevEco，命令行无法替代。
 4. **真机网络**：小程序真机能否连通 LAN，取决于手机与 Mac 同网段、防火墙放行；脚本只能验证 Mac 侧。
 5. **主体与提审资质**：仓库文件无法证明微信侧登记主体。
+6. **起 looma（`:5200`）必须用人工终端**：自动化工具的后台进程会带 `CODEBUDDY_SAFE_DELETE_SANDBOX=1`，
+   Chroma 打不开 → `/v1/ask` 的 `sources=[]`，RAG 静默降级成模板/泛答。判定方法：
+   `/bin/ps -o pid=,tty=,command= -p <pid>`（应是 `ttysXXX`）＋ `/bin/ps eww -p <pid> | grep -c '^CODEBUDDY'` 应为 **0**。
 
 ## 七、怎么"确保验证成功"（机制而非承诺）
 
@@ -92,7 +95,7 @@ python3 run.py --record        # 重新记录 baseline（接口行为基线）
 4. **退出码即结论**：`run.py` 返回非 0 就是没过，可直接挂 CI / pre-push；
 5. **分层可定位**：红了直接看层号——L1 是地址，L2/L3 是接口面，L4 是鉴权，L5 是端内守卫。
 
-## 八、当前状态（2026-11-14 17:00 实测，身份面已收口）
+## 八、当前状态（2026-11-14 22:50 实测，身份面已收口 + 问答链路内容层已通）
 
 - **身份面已统一（写侧 + 读侧 + id 口径）**：19 个仅 PG 存在的账号按原 id/hash 迁入 SQLite（缺失 0，**按 `lower(email)` 对拍**；按 id 曾有 4 条种子行错位，**v2.9 已对齐、现已逐行相等**，见 `PLAN.md` 第 1 节末与 §6），网关以 `env -u ZERVI_DEV_AUTH` 重启，`/v1/auth/*` 全部落到 looma。读侧 v2.2 补了 **JIT 投影建档**：looma 新注册账号首次访问业务服务时按 `sub` 在 PG 建投影行（`email_hash=sha256(trim+lower)`、`supabase_uid=NULL`），此前这类账号在 `Required` 端点一律 401。详见 `PLAN.md` 第 1、3、6 节。
 - **8 条 404 全部收敛**：6 条是「声明大于实现」的契约噪声（死常量/文档注释，已清），1 条是真实调用方式错误（`logout` 改清本地凭证），1 条是业务 404 误判（新增 `DOMAIN_404` 分类）。
@@ -114,14 +117,30 @@ python3 run.py --record        # 重新记录 baseline（接口行为基线）
 **三端问答已改判（v3.1）**：`/v1/ask` 的四棵树契约是 **3:1**（小程序 / iOS / 鸿蒙 `-deveco` 发
 `{query, session_history}` 读 `answer`；只有鸿蒙主克隆发 `{message}`），Tatha `:8010` 只认 `message`
 且三个 LLM key 全空 —— 网关原先的特判是「为一棵树配的」。已取消特判，`/v1/ask` 落 fallback 到 looma `:5200`，
-实测 **200 / 6.21s**。⚠️ 内容层仍有降级：Chroma 在沙箱进程内打不开
-（`sources=0`，无检索）；`/v1/mbti` 仍 502（只有 tatha 有，且不需要 key）。详见 `PLAN.md` §8。
+实测 **200 / 6.21s**。⚠️ v3.1 时内容层仍降级：Chroma 打不开（`sources=0`，无检索）；`/v1/mbti` 仍 502。
+**v3.4 已把这条归因收窄**：真因是启动进程带了 `CODEBUDDY_SAFE_DELETE_SANDBOX=1`（沙箱 shell 有、Terminal 起的
+服务进程 `CODEBUDDY_*` 为 0），不是「沙箱一律不行」；换普通终端后检索已通，见下段。详见 `PLAN.md` §8.6 / §8.11。
+
+**RAG 检索已真通（v3.4，普通终端实例）**：Jason 在 Terminal.app 起 `:5200`（`b06e03f`，`ttys004`）后，
+`POST /v1/ask` **直连 `:5200` 与经 `:3333` 网关都是 200 / `sources_n=3`**，同一请求在 `llm_usage` 落
+`deepseek/deepseek-chat/ok`。库本身一直健康（`looma_knowledge=12`、`poetry_full=78,656`，只读+immutable 直查）。
+⚠️ 两个坑：① **别从自动化工具侧起 looma**（会带沙箱标记 → `2570 disk I/O error` → `sources=0`）；
+② 数 Chroma 条数不能用 `PersistentClient`（库被运行中的 looma 持有时，第二个进程同样报 `2570`）。
+⇒ 内容层降级现在只剩 `/v1/mbti` 的 502（要 tatha）。`PLAN.md` §8.11。
 
 **问答链路现已由 DeepSeek 直接伺服（v3.3）**：此前日志里的 `402 Payment Required` **不是账户欠费**——
 本机有两把 key，根 `.env` 那把余额 **-0.02 CNY**，`backend/.env` 那把 **168.88 CNY**，
 而 `dev.sh` 后 source 根 `.env` 把好 key 覆盖了（`backend/.env` 才是部署脚本认的真源）。
 停用根 `.env` 的旧 key 后，重启实测 `deepseek failed` **0 次**，三条 ask 分别 **1.62 s / 2.54 s / 2.70 s**。
-另附一条：DeepSeek 成功路径**不写** `llm_usage` 审计（`central_brain.py:173` 提前 `return`），所以看板会少算它的用量（`PLAN.md` §8.10）。
+
+**审计缺口已补 + provider 组合按区域固化（v3.4，`looma-zervi-dev` `b06e03f`）**：
+- DeepSeek **成功**原先不写 `llm_usage`（`central_brain.py:173` 提前 `return`），看板长期少算主 provider；
+  现已改为落到底部统一记录，实测 `deepseek · deepseek-chat · ok · 105→52 tok · ¥0.000209 · 1103 ms`。
+- 三种 provider 按**合规底线**分区：境内 `deepseek,ollama`、海外 `openai,ollama`（两区都保留本地 ollama 兜底）。
+  单一真源在 `backend/src/config.py`：`LLM_PROVIDER_POLICY` + `resolve_llm_provider_order()`；
+  `LLM_PROVIDER_ORDER` 显式优先，未设置则按 `DEPLOY_REGION` 推导（未设按境内）。`central_brain` / `app.py` 三处 /
+  `admin_routes` 全部共用它，越区 provider 只在日志告警（不硬拦截，避免把兜底一起打挂）。
+  海外部署脚本那句 sed 也由 `deepseek,ollama` 改正为 `openai,ollama`。详见 `PLAN.md` §8.11。
 
 **兜底模型也已改指 7B（v3.2）**：真正被代码读的键是 `OLLAMA_MODEL`（`central_brain.py:197`），
 根 `.env` 里的 `LLM_MODEL` 是**死键**——所以兜底一直用着最弱的 `qwen2.5-coder:1.5b`。

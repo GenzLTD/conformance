@@ -1,6 +1,6 @@
-# 三端联调修订方案 v3.3（小程序端全链路通 + 身份面收口 + 三端问答查勘 + 兜底模型与密钥订正）
+# 三端联调修订方案 v3.4（小程序端全链路通 + 身份面收口 + 三端问答查勘 + 兜底模型与密钥订正 + 审计落库与 provider 区域基线）
 
-> 2026-11-14 12:45–21:25 实测与执行记录。  
+> 2026-11-14 12:45–22:50 实测与执行记录。  
 > v2 提出方案；v2.1 记录身份迁移与 8 条 404 收敛；v2.2 补冒烟读侧的 3 步 401、纠正一处失实记录；  
 > v2.3 收窄「留 TODO」与「缺失 0」两处口径；v2.4 给 §2 的小程序行**标上克隆名**（两棵树改法不同）；  
 > v2.5 查清 `config.ts` 乱码进入点与两棵树的关系，收窄「干净文本在 -thomas」这句话；  
@@ -26,18 +26,29 @@
 > 根 `.env` 那把余额 **-0.02 CNY**（`is_available=false`），`backend/.env` 那把 **168.88 CNY**（可用）；
 > 而 `dev.sh` 后 source 根 `.env`，把好 key 覆盖掉了。已停用根 `.env` 的 key，DeepSeek 随即一次成功
 > （重启后 `deepseek failed` 计数 **0**，三条 ask 1.62 s / 2.54 s / 2.70 s）（§8.10）。
+> v3.4 **本版在 v3.3 基础上做三处修正 + 两处补充**（2026-11-14 22:20–22:50）：
+> ① **修正 §8.6 对 `sources=0` 的归因**——不是笼统的「沙箱限制 SQLite 锁」，而是进程环境里带了
+> `CODEBUDDY_SAFE_DELETE_SANDBOX=1`（实测：沙箱 shell 有、Terminal 起的服务进程 `CODEBUDDY_*` 变量 **0 个**）；
+> ② **修正 §8.6 的「非沙箱就能读」这条举证**——22:39 那次能读到 12 条，是因为当时没有进程持有 Chroma，
+> 同一份库被第二个进程打开同样会报 `2570`；数条数必须用 `mode=ro&immutable=1`（§8.11）；
+> ③ **修正 §8.10「建议未执行」的状态**——第 1 条（DeepSeek 成功不写审计）和第 3 条（`LLM_PROVIDER_ORDER` 口径）
+> 已在 `looma-zervi-dev` 提交 `b06e03f` 并推送，第 2 条（`OLLAMA_MODEL` 的 `.get` 陷阱）**仍未改**；
+> ④ **补充 §8.11：provider 组合的区域合规基线**（境内 `deepseek,ollama` / 海外 `openai,ollama`，代码化 + 越区告警）；
+> ⑤ **补充 RAG 真通读数**：普通终端实例上 `sources=3`（直连 `:5200` 与经 `:3333` 各一次），
+> 且 `llm_usage` 开始记录 deepseek 成功（本版之前它一直是隐形的）。
 
 ## 0. 环境事实
 
 | 项      | 实测值                                                                                           |
 | ------ | --------------------------------------------------------------------------------------------- |
-| :5200  | `looma-backend` `71ddbcc`，`status=ok`，deepseek + ollama 均 configured                          |
+| :5200  | `looma-backend` **`b06e03f`**（v3.4 起；v3.3 时 `71ddbcc`），`status=ok`，deepseek + ollama 均 configured |
+| 起进程 | **必须 Jason 在 Terminal.app 起**（v3.4 实例：PID 73230/73274，`tty=ttys004`，22:43:13，日志 `/private/tmp/looma-terminal.log`）；从 WorkBuddy 侧起会带 `CODEBUDDY_SAFE_DELETE_SANDBOX=1` → `sources=0`（§8.6、§8.11） |
 | 桩      | 已停；乱写路径返回真 `404 {"error":"not_found","message":"Endpoint … not found…"}`                      |
 | :3333  | `api-gateway`，重启后 **不带** `ZERVI_DEV_AUTH`，`/v1/auth/*` 全部 fallback 到 :5200                    |
 | :3333 `/v1/ask` | **v3.1 起走链尾 fallback → :5200**（原 `post(tatha::ask)` 已注释，§8.4）；`/v1/mbti` 仍显式转 :8010 |
 | :8010  | **无进程**（tatha 未起）。它只承载 `/v1/mbti` 与 `/v1/auth/verify`；`/v1/mbti` 现在 502                |
-| LLM    | 设计顺序 `LLM_PROVIDER_ORDER=deepseek,ollama`（**DeepSeek 优先、Ollama 兜底**），运行时日志确认 deepseek 先试。<br>v3.3 前：deepseek 返 **402**，实际由 `ollama/qwen2.5-coder:1.5b` 兜底；**402 的原因是运行时用错了 key**（根 `.env` 那把余额 -0.02 覆盖了 `backend/.env` 那把 168.88），非账户欠费。已停用后 deepseek **一次成功 0 失败**（§8.10） |
-| Chroma | `~/.cache/chroma/onnx_models/all-MiniLM-L6-v2/onnx/` 六件齐（83,178,821 B，sha256 `913d7300…6ec3`）；**进程内仍打不开**，见 §8.6 |
+| LLM    | **区域合规基线（v3.4 代码化）**：境内 `deepseek,ollama`、海外 `openai,ollama`，两区都保留本地 ollama 兜底。<br>本机为境内：设计顺序 `deepseek,ollama`，运行时日志确认 deepseek 先试。<br>v3.3 前：deepseek 返 **402**，实际由 `ollama/qwen2.5-coder:1.5b` 兜底；**402 的原因是运行时用错了 key**（根 `.env` 那把余额 -0.02 覆盖了 `backend/.env` 那把 168.88），非账户欠费。已停用后 deepseek **一次成功 0 失败**（§8.10），且**成功也写审计**了（`b06e03f`，§8.11） |
+| Chroma | 模型六件齐（83,178,821 B，sha256 `913d7300…6ec3`）；**库本身健康**：`looma_knowledge=12`、`poetry_full=78,656`（只读+immutable 直查）。打不开只在「进程带沙箱标记」时发生（§8.6），且并发第二进程读同一库会报 `2570` → 数条数必须用 §8.11 的只读方式 |
 | :5433  | 无进程；`pgvector` 在 looma 代码里仅 `config.py:101` 声明、**无调用点**，不阻塞                                   |
 | SQLite | `looma-zervi-dev/backend/data/looma.db`，**73 用户（58 有邮箱）**；四个名册账号 id 是 `…0001~0004`（v2.9 对齐，21:24 实测）  |
 | PG     | `genzltd` 库 **32 用户（31 有邮箱）**，名册 4 行；L6 按 `lower(email)` 集合对拍 **缺失 0**（21:24 实测）            |
@@ -623,7 +634,7 @@ iss=looma  sub=f0f8231a-ea33-4b0c-bf98-abeb54447c5d  email=planetx.seed@genz.ltd
 > 鸿蒙 `ProfilePage` 会调 `/v1/resume/list` + `/v1/quota` 显示「简历 4 / 余量 30 / 报告 4」。
 > 要不要给小程序补这块，属 UI 对齐，需产品拍板。
 
-## 8. 三端问答（`/v1/ask`）查勘与处置（v3.1）
+## 8. 三端问答（`/v1/ask`）查勘与处置（v3.1；v3.4 复测与代码收口见 §8.11）
 
 > 触发：三端报告都把问答栏记成「只差 tatha `:8010` 没起」。这个结论**不对**——起 tatha 解决的是三个问题里
 > 最靠后的那个。本节按「契约 → 上游能力 → 真源 → 环境依赖 → 处置 → 验收」的顺序记完。
@@ -686,7 +697,14 @@ sha256 `913d7300…6ec3` 后解压到 `~/.cache/chroma/onnx_models/all-MiniLM-L6
 
 网关日志同步可见 `Routing to looma legacy backend: http://localhost:5200/v1/ask`，与上面的结论互证。
 
-### 8.6 「200 了」不等于「问答真通」：内容层仍是降级态
+> v3.4 复测（普通终端实例、`b06e03f`）：直连 `:5200` 与经 `:3333` 网关**都是 `sources_n=3`**，见 §8.11 ——
+> 上表里 `sources=0` 的读数只在「沙箱启动的 looma」上成立。
+
+### 8.6 「200 了」不等于「问答真通」：内容层降级（v3.4 两条均已解除）
+
+> **状态（v3.4）**：本节记的是「为什么 200 不代表内容通」的两次降级。截至 v3.4 **两条都已解除**——
+> ① DeepSeek 用对 key 后直接伺服（§8.10）；② 普通终端起的实例 Chroma 正常、`sources_n=3`（§8.11）。
+> 保留本节是因为它解释了两个**看起来像模型不行、其实是环境/配置**的坑。
 
 两条**互相独立**的降级，别混成一条：
 
@@ -700,16 +718,29 @@ sha256 `913d7300…6ec3` 后解压到 `~/.cache/chroma/onnx_models/all-MiniLM-L6
    —— `error returned from database: (code: 2570) disk I/O error` 与 `'RustBindingsAPI' object has no attribute 'bindings'`；
    诗词侧同样 `Poetry ChromaDB init failed`。所以 `sources=0`，诗词只返「换个心情试试？」。
 
-**取证：这不是库损坏。** 同一路径用**前台非沙箱**解释器打开正常：
+**v3.4 修正：真因是进程环境带了 `CODEBUDDY_SAFE_DELETE_SANDBOX=1`，不是笼统的「沙箱锁」**
 
-```
-chromadb.PersistentClient(path='backend/data/chroma')
-→ collections: ['looma_knowledge']            # 前台（非沙箱）OK
-→ InternalError … disk I/O error (2570)       # 后台（沙箱内）FAIL
-```
+v3.1–v3.3 把这条写成「沙箱对 SQLite 文件锁的限制」，方向对但不够精确，且**举证方式有漏洞**（下段说明）。
+v3.4 用四条互相对得上的证据把归因钉死：
 
-⇒ **启动环境**（沙箱对 SQLite 文件锁的限制）导致，不是数据问题。要让 RAG 真工作，looma 必须从**普通终端**起
-（`cd backend && ./dev.sh`），不要从自动化工具的后台沙箱起。这条也解释了为什么「重启 looma」在本轮做了两次：
+| # | 证据 | 读数 |
+|---|---|---|
+| 1 | 进程归属 | 现役实例 PID 73230/73274，父 73212，**`tty=ttys004`**，22:43:13 启动，stdout→`/private/tmp/looma-terminal.log` ⇒ Terminal.app 起的，不是自动化后台 |
+| 2 | 环境变量 | 自动化 shell 里 `CODEBUDDY_SAFE_DELETE_SANDBOX=1`；`/bin/ps eww -p 73274` 里 `CODEBUDDY_*` **0 个** ⇒ 服务进程已脱离该环境 |
+| 3 | 日志 | 终端实例 `ChromaDB init failed` **0 次**；自动化沙箱实例同一份代码同一份数据 **6 次** `disk I/O error` |
+| 4 | 数据 | `chroma.sqlite3` 只读+immutable 直查：`looma_knowledge=12`、`poetry_full=78,656` ⇒ 库没坏 |
+
+**⚠️ v3.1 那段「非沙箱能开 / 沙箱不能开」的对照举证要打折**：22:39 我确实在非沙箱解释器里读到了
+`['looma_knowledge']`（12 条），但当时**没有任何进程持有这个库**（沙箱实例自己没打开成功），所以那一次成功
+既可能是「非沙箱允许」，也可能只是「没人占着」。v3.4 补测：Looma 正常运行（已持库）时，再用非沙箱解释器开
+同一路径 → 仍然 `2570 disk I/O error`。⇒ **`2570` 有两个独立来源**：① 进程带 `CODEBUDDY_SAFE_DELETE_SANDBOX`；
+② **同一份 Chroma 库被第二个进程并发打开**（锁/临时文件冲突）。两者现象相同、性质不同：
+前者是启动环境问题（换普通终端即解），后者是**读取方式**问题（只能用 `mode=ro&immutable=1` 只读查询，见 §8.11）。
+
+⇒ 结论不变但表述收窄：要让 RAG 真工作，looma 必须从**普通终端**起（`cd backend && ./dev.sh`），
+不要从自动化工具的后台起；**并且别再从代理侧起它**（v3.4 实测：升权的前台启动到 timeout 会被 `TERM 143` 杀掉，
+转不成后台；后台任务则一律回落到沙箱内，所以代理侧没有「干净的起法」）。
+这条也解释了为什么「重启 looma」在本轮做了两次：
 第一次是补模型、第二次是复验，但**两次都在沙箱里**，所以 `sources` 始终是 0。
 
 ### 8.7 「起不起 tatha」必须拆成两个问题
@@ -827,12 +858,82 @@ backend/.env : OLLAMA_MODEL=qwen2.5-coder:1.5b → qwen2.5:7b（与根保持一�
 所以「没有审计行」永远不能单独当作「没有调用」的证据。同轮已验证库写正常
 （`query_logs` 22:10 有新行），排除「SQLite 写失败」这个解释。
 
-**建议但未执行**（都动 `looma-zervi-dev` 的代码/模板，等拍板）：
-1. `central_brain.py:173` 改成赋值后落到底部，让 deepseek 成功也写审计；
-2. `.env.example:93` 是 `OLLAMA_MODEL=`（空），而 `central_brain.py:197` 用 `config.get(k, default)`——
-   键存在但为空时**不兜底**，会拿 `model=""` 打 Ollama；改成 `config.get("OLLAMA_MODEL") or "…"` 与 `app.py:177` 一致；
-3. 根 `.env` 与 `backend/.env` 的 `LLM_PROVIDER_ORDER` 不一致（`deepseek,ollama` vs `deepseek,ollama,openai`），
-   两个 `.env.example` 之间也不一致（`deepseek,ollama,openai` vs `openai,deepseek,ollama`）——需要对口径。
+**处置进度（v3.4 复核）**：
+
+| # | 建议 | 状态 |
+|---|---|---|
+| 1 | `central_brain.py:173` 改成赋值后落到底部，让 deepseek 成功也写审计 | ✅ **已修**，`looma-zervi-dev` 提交 `b06e03f`（§8.11） |
+| 2 | `.env.example:93` 的 `OLLAMA_MODEL=` 空值 + `central_brain.py:197` 的 `config.get(k, default)` 陷阱 | ❌ **仍未改**（不在本轮范围；`OLLAMA_MODEL` 那一行保持原样，只有 `provider_order` 换成了 `or` 写法） |
+| 3 | 三处 `LLM_PROVIDER_ORDER` 口径不一致（根/backend/两个 example） | ✅ **已收敛**：不再是三个值对齐，而是**按区域推导 + 三处共用同一 resolver**，同时把海外基线写进部署脚本（§8.11） |
+
+### 8.11 v3.4：审计落库 + provider 区域合规基线 + RAG 复测（已执行，`b06e03f`）
+
+**触发**：Jason 拍板两件事——① §8.10 那条「DeepSeek 成功不写审计」要修；② 三种 provider 的组合要按**合规底线**分区域：
+「海外版 openai + ollama，境内走 deepseek + ollama」。改完提交推送，并在普通终端复验。
+
+**改动（`looma-zervi-dev`，6 文件，提交 `b06e03f`）**
+
+| 文件 | 改了什么 | 为什么 |
+|---|---|---|
+| `backend/src/agents/central_brain.py` | deepseek 分支改为 `data = resp.json()` / `text = …` 后**不 return**，与 openai/ollama 一起落到函数尾 `_record_llm_usage`；新增 `else: continue`；`provider_order` 改 `(config.get(k) or "deepseek,ollama")` 并过滤空项 | 修 §8.10 的审计缺口；未知 provider 不再让 `data` 未绑定被 `except` 记成 error |
+| `backend/src/config.py` | 新增 `LLM_PROVIDER_POLICY` / `deploy_region()` / `llm_policy_baseline()` / `resolve_llm_provider_order()` / `llm_policy_violations()`；两处 `LLM_PROVIDER_ORDER` 赋值改走 resolver | 让「区域 → provider 组合」成为**代码里的单一真源**，而不是三份 env 各自为政 |
+| `backend/src/app.py` | `_collect_dependencies` / `/health` / `root.html` 三处改走 resolver | 去掉写死的 `"deepseek"` 兜底 |
+| `backend/src/api/routes/admin_routes.py` | `_llm_providers_probe` 改走 resolver | 运维面与 `/health` 口径一致 |
+| `scripts/deploy-overseas.sh` | sed 值 `deepseek,ollama` → **`openai,ollama`** | 原值让海外机回落到 DeepSeek，违反合规基线 |
+| `backend/.env.example` | `openai,deepseek,ollama` → `deepseek,ollama`，并写明推导规则 | 原值与同文件 `DEPLOY_REGION=CN` 自相矛盾 |
+
+本地两份 `.env`（均 gitignore，不入库）：`backend/.env` 的 `deepseek,ollama,openai` → `deepseek,ollama`；
+根 `.env` 本就是 `deepseek,ollama`（`dev.sh` 后 source 根，覆盖 backend）。
+
+**provider 区域基线（本版新立的规矩）**
+
+| 区域 | `DEPLOY_REGION` | provider 组合 | 说明 |
+|---|---|---|---|
+| 境内 | `CN`（**未设置也按境内**） | `deepseek,ollama` | 云端主 + 本地兜底 |
+| 海外 | `SG` / `US` / `EU` / `HK` / `JP` / `UK` / `AU` | `openai,ollama` | 同上，云端换成 OpenAI |
+
+- 优先级：`LLM_PROVIDER_ORDER` **显式设置则优先**；未设置时按 `DEPLOY_REGION` 推导 ⇒ 现有部署零回归。
+- 越区 provider **只告警、不拦截**：日志一条 `LLM 合规告警：当前区域不允许 provider …`（每进程一次）。
+  为什么不做硬拦截：海外机若误配 `deepseek,ollama`，强行剔除会把 ollama 一起打到不可用 —— 那是运维事故，
+  配置违规应该让人看见并改，而不是让服务静默降级。
+- 单测读数（纯函数，8 组）：`CN/未设 → deepseek,ollama`；`SG/US/EU/HK/  sg （带空格）→ openai,ollama`；
+  `SG + 显式 deepseek,ollama → violations=['deepseek']`；`CN + 显式 deepseek,ollama,openai → violations=['openai']`。
+
+**审计缺口修复：前后对比**
+
+| 项 | 修复前（`71ddbcc`） | 修复后（`b06e03f`） |
+|---|---|---|
+| deepseek 成功 | **不写** `llm_usage`（`central_brain.py:173` 提前 return） | ✅ 写（落到 `_record_llm_usage`，带 provider/model/tokens/cost/延迟） |
+| 实证 | 旧代码时期 `deepseek/ok` 全库只有 **9 条，且全部停在 2026-08-30 05:41**（更早的另一条调用路径写的）；**8-30 之后到现在修复前，`/v1/ask` 期间的 deepseek 成功一条都没有**——同期只有 `deepseek/error` 5 条（13:09–13:54）与 `ollama/ok` 9 条（最近 13:54） | 改后 22:36 起新增 **13 条** `deepseek/ok`，如 `deepseek · deepseek-chat · ok · 105→52 tok · ¥0.000209 · 1103 ms` |
+| 判读方式 | 只能用「没有审计行 + 没有 failed + 2.5 s 级响应」反推 | 直接查表即可，反推链不再需要 |
+
+**RAG 复测（普通终端实例：PID 73230/73274，`ttys004`，22:43:13 起，`b06e03f`）**
+
+| 路径 | 结果 |
+|---|---|
+| `POST :5200/v1/ask`「六域里职业域能做什么？」 | **200 / 0.02 s**，`intent=rag conf=0.9`，**`sources_n=3`**（score −0.0351 / −0.0359 / −0.0462）；本题无强相关，模型**如实回答「没有找到直接依据」**而不是编造 |
+| `POST :3333/v1/ask`（经网关）「六域里学习域包含哪些能力？」 | **200 / 0.02 s**，`intent=rag conf=0.9`，**`sources_n=3`**（score 0.0649 / 0.0146 / 0.0065），答「学习域…技能训练答题…」 |
+| 同两笔的审计 | `deepseek / deepseek-chat / ok`，316→143 tok（1513 ms）、302→191 tok（2110 ms） |
+
+⇒ §8.5 那张表里「`sources=0`」**只在沙箱启动的实例上成立**；换成普通终端的同一份代码、同一份数据，检索回来 3 条。
+「200 不等于真通」这句仍然对，但**当前已经不是降级态**（内容层降级只剩 `/v1/mbti` 的 502）。
+
+**核 Chroma 条数的正确姿势**（v3.4 踩过：直接 `PersistentClient` 会假故障）
+
+```python
+import sqlite3
+# 库被运行中的 looma 持有时，第二个进程 PersistentClient 必然 2570；只读+immutable 才能查
+c = sqlite3.connect("file:<dir>/chroma.sqlite3?mode=ro&immutable=1", uri=True)
+c.execute("""SELECT c.name, COUNT(e.id) FROM embeddings e
+             JOIN segments s ON e.segment_id = s.id
+             JOIN collections c ON s.collection = c.id
+             GROUP BY c.name""").fetchall()
+# → backend/data/chroma : [('looma_knowledge', 12)]
+# → data/poetry_full    : [('poetry_full', 78656)]
+```
+
+**本版仍未做**：① `central_brain.py:197` 的 `OLLAMA_MODEL` 仍用 `config.get(k, default)`（空值不兜底，见 §8.10 建议 2）；
+② 鸿蒙主克隆 `AiChatPage.ets` 仍未编译（§9.2）；③ `/v1/mbti` 仍 502（要 tatha，§8.7）。
 
 ## 9. 本轮提交、收工账与快照（v3.1）
 
@@ -871,7 +972,8 @@ backend/.env : OLLAMA_MODEL=qwen2.5-coder:1.5b → qwen2.5:7b（与根保持一�
 2. 并入 `zervi-rust/docs/conformance/`，与被验收代码同仓、同一次 PR 可审；代价是 `PLAN.md` 里的路径引用要改。
 
 **已选 1**（2026-11-14 21:32 拍板）：`git@github.com:GenzLTD/conformance.git`（private），
-首笔提交 `2b8792e`，把本段收口描述补进去的第二笔是 `d6b0abb`，当前 `origin/main` = `d6b0abb`。
+首笔提交 `2b8792e`，把本段收口描述补进去的第二笔是 `d6b0abb`（其后还有 `65ef4df`、`6013d58`(v3.2)、`9f53564`(v3.3)）；
+本版（v3.4）之前 `origin/main` = `9f53564`。
 入 8 个文件（PLAN / README / run.py / manifest.json / baseline.json / 两个迁移脚本 / .gitignore），
 `report.json`、`report.md` 是 `run.py` 产物，已 gitignore。
 ⇒ 以后再改本方案，就是「改 `conformance/` → commit → push」，不再有「文档无处可放」这个遗留项。
@@ -884,8 +986,8 @@ backend/.env : OLLAMA_MODEL=qwen2.5-coder:1.5b → qwen2.5:7b（与根保持一�
 | 21:16 | 用户要求的复验重启 | `health=200`；微信登录 **73→73 delta=0**（`UNIFIED_SEED_OPENID` 仍生效，§7.3 成立） |
 
 启动方式：`cd backend && ./dev.sh >> /tmp/looma-dev-5200.log 2>&1`（`exec python run.py`，`FLASK_PORT=5200`，
-带 debug reloader，所以是**两个** PID）。⚠️ 从自动化工具的后台起会带沙箱，导致 Chroma 打不开（§8.6）；
-要让 RAG 真工作请在普通终端起。
+带 debug reloader，所以是**两个** PID）。⚠️ 从自动化工具的后台起会带 `CODEBUDDY_SAFE_DELETE_SANDBOX=1`，
+Chroma 打不开（§8.6）；要让 RAG 真工作必须**在普通终端起**（v3.4 实例：`tty=ttys004`，§9.7）。
 
 ### 9.5 v3.1 结束时的事实快照（21:25）
 
@@ -899,6 +1001,28 @@ backend/.env : OLLAMA_MODEL=qwen2.5-coder:1.5b → qwen2.5:7b（与根保持一�
 | SQLite / PG | 73 用户（58 有邮箱）/ 32 用户（31 有邮箱）；名册 4 行 id 两侧逐行相等，L6 缺失 0 |
 | 代码 | zervi-rust 干净 = `origin/main`；鸿蒙主克隆 1 个未编译改动待 DevEco；`-thomas` 3 个 M 待收工 |
 
+### 9.6 `looma-zervi-dev`：一笔，已推送（v3.4）
+
+| 提交 | 内容 | 文件 |
+|---|---|---|
+| `b06e03f` | DeepSeek 成功也写审计 + provider 顺序收敛到区域合规基线 | `central_brain.py`（+47/−8）、`config.py`（+45/−3）、`app.py`（+8/−8）、`admin_routes.py`（+3/−1）、`.env.example`（+6/−2）、`deploy-overseas.sh`（+3/−1） |
+
+- 分支 `ops/pg-export-safe-default`，远端 `origin`＝`git@github.com:GenzLTD/looma-zervi.git`；
+  推送区间 `71ddbcc..b06e03f`，`git rev-parse HEAD` 与 `origin/ops/pg-export-safe-default` **相等**，工作区零差异。
+- 另一远端 `gitee`（`szbenyx/looma-zervi`）本版**未推**（口径以 origin 为准）。
+- `py_compile` 四个改动文件全过（沙箱内写 `__pycache__` 会被拒，用 `PYTHONPYCACHEPREFIX=/tmp/pycache` 绕开）。
+
+### 9.7 v3.4 结束时的事实快照（22:50）
+
+| 项 | 值 |
+|---|---|
+| 服务 | `:3333` api-gateway（HTTP 200）、`:5200` looma `b06e03f`（PID 73230/73274，**`ttys004`**＝Terminal.app 起，日志 `/private/tmp/looma-terminal.log`） |
+| `/v1/ask` | **200，`sources_n=3`**（直连与经网关各一次）；`llm_usage` 记到 `deepseek/ok` |
+| Chroma | `looma_knowledge=12`、`poetry_full=78,656`（只读+immutable 直查），终端实例日志 `ChromaDB init failed` **0 次** |
+| provider | `LLM_PROVIDER_ORDER=[deepseek, ollama]`，`openai` 未配置；境内基线 |
+| 未起 | `:8010` tatha（`/v1/mbti` 502）、`:3010` company-service（7 条 enterprise 502）、`:5433` pgvector（无消费方） |
+| 遗留代码项 | `OLLAMA_MODEL` 的 `.get` 陷阱（未改）；鸿蒙主克隆 `AiChatPage.ets` 未编译；`-thomas` 3 个 M 待收工 |
+
 **一句话结论（v3.1）**：问答栏的**阻断点不在 tatha**，在「网关把 `/v1/ask` 特判给了一个契约相反且没有模型的上游」；
 路由改正后三端契约同时成立、HTTP 已通。剩下两件是**环境/账号**问题而不是代码问题：
 DeepSeek 欠费（回答质量）与沙箱启动（RAG 检索）。`/v1/mbti` 是唯一还需要 tatha 的端点，且与 ask 无关。
@@ -908,3 +1032,10 @@ DeepSeek 欠费（回答质量）与沙箱启动（RAG 检索）。`/v1/mbti` �
 问答质量与延迟一并解决（1.6–2.7 s）。所以本轮两次归因（先怪欠费、再怪 1.5B 模型）**都是错的**，
 真因分别是「用错 key」和「兜底模型键名写错」（`LLM_MODEL` 死键 / 真正生效的是 `OLLAMA_MODEL`）。
 现在唯一剩下的环境问题是**沙箱启动导致 Chroma 打不开、RAG 无检索**，需要普通终端起 looma。
+
+**一句话结论更新（v3.4）**：上面那句「唯一剩下的环境问题是沙箱启动」**表述过宽** —— 准确的因果是
+**进程环境里带了 `CODEBUDDY_SAFE_DELETE_SANDBOX=1`** 才会让 Chroma 起不来（同一份数据的库本身健康：12 / 78,656）。
+换成 Jason 在 Terminal.app 起的实例后，`sources_n=3`、检索真通，**内容层降级只剩 `/v1/mbti` 的 502**。
+代码侧本版补掉两件：DeepSeek 成功开始写审计（看板不再少算主 provider），provider 组合按区域固化
+（境内 `deepseek,ollama` / 海外 `openai,ollama`，越区只告警），并把海外部署脚本里那句违反基线的 sed 改正。
+⇒ 三端问答栏现在**既是 HTTP 通，也是内容通**；下一步该收的是鸿蒙编译、`/v1/mbti` 和两棵树的收工账。
