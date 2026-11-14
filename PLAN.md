@@ -406,9 +406,8 @@ L6 的 `PG ⊆ SQLite` 在 v2.9 后仍是 **缺失 0**（PG 30 / SQLite 57 有�
 11. **Chroma 索引打不开**：`looma_knowledge` 与诗词两个 collection 都初始化失败，导致 `sources=0`、诗词只返兜底文案。
     实测同一路径用**前台非沙箱**解释器可以正常打开（`collections: ['looma_knowledge']`），所以是**启动环境的文件锁**
     问题，不是库损坏（§8.6）。要让 RAG 真工作，looma 必须从普通终端起，不要从我这里的后台沙箱起；
-12. **`conformance/` 不是 git 仓库**：本文件（PLAN.md）与 `run.py`/`manifest.json`/`align_roster_ids.py` 都在
-    `~/Desktop/declare/conformance/`，父目录没有 `.git`，**无处可推**。要么单独建仓，要么并入 `zervi-rust/docs/`，
-    需要拍板（§9.3）。
+12. ~~**`conformance/` 不是 git 仓库**~~ → **v3.1 已收口**：已建私有仓 `GenzLTD/conformance`（首笔 `2b8792e`），
+    本文件与 `run.py`/`manifest.json`/`align_roster_ids.py` 全部入库（§9.3）。以后再改方案就是改这个仓。
 
 ## 6. 种子账号 resume 面 500 与名册 id 对齐（v2.9 已执行）
 
@@ -743,17 +742,21 @@ chromadb.PersistentClient(path='backend/data/chroma')
 | 两个鸿蒙的 `build-profile.json5` 模板化 | 各一笔**本地**提交（`b2167a2` / `d4cae9e`） | 未推送；若推，另一侧 pull 会删掉本地实体文件 |
 | `planetx-miniprogram-thomas` | 3 个 M（§7.5） | 唯一连 LAN 的联调树，收工单独算 |
 
-### 9.3 `PLAN.md` 本身无处可推（需要拍板）
+### 9.3 `PLAN.md` 落在独立仓（v3.1 拍板：新建 `GenzLTD/conformance`）
 
 `~/Desktop/declare/` **不是 git 仓库**（`git status` → `fatal: not a git repository`），
-所以本文件与同目录的 `run.py`、`manifest.json`、`baseline.json`、`align_roster_ids.py`、`report.*`
-**没有远端可推**。两条路：
+所以本文件与同目录的 `run.py`、`manifest.json`、`baseline.json`、`align_roster_ids.py` 一度**没有远端可推**。
+当时有两个选项：
 
 1. 单独建仓（`GenzLTD/conformance`），把整个 `conformance/` 提上去；`PLAN.md` 里那些 `conformance/PLAN.md` 的
-   相对引用才成立；
-2. 并入 `zervi-rust/docs/conformance/`，好处是与被验收的代码同仓、同一次 PR 可审；代价是 `PLAN.md` 里的路径引用要改。
+   相对引用保持成立；
+2. 并入 `zervi-rust/docs/conformance/`，与被验收代码同仓、同一次 PR 可审；代价是 `PLAN.md` 里的路径引用要改。
 
-本版**两件都没做**，等明确指令——把文档塞进哪个仓是有后果的决定（README 与 8 处路径引用都要跟着改）。
+**已选 1**（2026-11-14 21:32 拍板）：`git@github.com:GenzLTD/conformance.git`（private），
+首笔提交 `2b8792e`，`origin/main` 已核实 = `2b8792e02935313c12d6edbc73a4e5cbf62daec5`。
+入 8 个文件（PLAN / README / run.py / manifest.json / baseline.json / 两个迁移脚本 / .gitignore），
+`report.json`、`report.md` 是 `run.py` 产物，已 gitignore。
+⇒ 以后再改本方案，就是「改 `conformance/` → commit → push」，不再有「文档无处可放」这个遗留项。
 
 ### 9.4 looma 重启记录（本轮两次）
 
