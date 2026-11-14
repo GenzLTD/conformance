@@ -753,7 +753,7 @@ chromadb.PersistentClient(path='backend/data/chroma')
 2. 并入 `zervi-rust/docs/conformance/`，与被验收代码同仓、同一次 PR 可审；代价是 `PLAN.md` 里的路径引用要改。
 
 **已选 1**（2026-11-14 21:32 拍板）：`git@github.com:GenzLTD/conformance.git`（private），
-首笔提交 `2b8792e`，`origin/main` 已核实 = `2b8792e02935313c12d6edbc73a4e5cbf62daec5`。
+首笔提交 `2b8792e`，把本段收口描述补进去的第二笔是 `d6b0abb`，当前 `origin/main` = `d6b0abb`。
 入 8 个文件（PLAN / README / run.py / manifest.json / baseline.json / 两个迁移脚本 / .gitignore），
 `report.json`、`report.md` 是 `run.py` 产物，已 gitignore。
 ⇒ 以后再改本方案，就是「改 `conformance/` → commit → push」，不再有「文档无处可放」这个遗留项。
