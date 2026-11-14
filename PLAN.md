@@ -1,4 +1,4 @@
-# 三端联调修订方案 v3.1（小程序端全链路通 + 身份面收口 + 三端问答查勘）
+# 三端联调修订方案 v3.2（小程序端全链路通 + 身份面收口 + 三端问答查勘 + 兜底模型订正）
 
 > 2026-11-14 12:45–21:25 实测与执行记录。  
 > v2 提出方案；v2.1 记录身份迁移与 8 条 404 收敛；v2.2 补冒烟读侧的 3 步 401、纠正一处失实记录；  
@@ -19,6 +19,9 @@
 > looma 的 Chroma 首次 embedding 下载会把 ask 拖到 180s 超时（已并行拉取落地，§8.3）。
 > **但内容层仍是降级态**：DeepSeek 402 欠费 → Ollama 兜底；Chroma 在当前进程内打不开
 > → `sources=0` 无检索（§8.6）。同时 zervi-rust 两笔改动已提交并推送（§9）。
+> v3.2 **订正 §8.6 的归因**：DeepSeek 402 **不是**回答质量的主因，它只是**触发兜底的开关**（503ms 快速失败）。
+> 真因是兜底模型的**选择**——`.env` 里的 `LLM_MODEL` 是**死键**（全仓无代码引用），代码只读 `OLLAMA_MODEL`，
+> 而该键的值一直是 `qwen2.5-coder:1.5b`；本机早已装好 `qwen2.5:7b`（4.68 GB），改一行即由 7B 伺服（§8.9）。
 
 ## 0. 环境事实
 
@@ -401,8 +404,10 @@ L6 的 `PG ⊆ SQLite` 在 v2.9 后仍是 **缺失 0**（PG 30 / SQLite 57 有�
    详见 §7.3——换启动方式后要重新确认「登录不建号」是否仍成立。**v3.1 重启后已复验：仍不建号（73→73，delta=0）**；
 9. **`/v1/mbti` 仍 502**（tatha `:8010` 未起）。这条与 `/v1/ask` 是两码事：mbti 只有 tatha 有，且不需要任何 LLM key，
    起 tatha 就能救；但 `TATHA_BASE_URL` 同时管两条，改的时候别再让 ask 走回去（§8.7）；
-10. **DeepSeek 402 欠费**：`/v1/ask` 现在由 `ollama/qwen2.5-coder:1.5b` 兜底。HTTP 通不等于模型对——这是
-    「合规的降级」但**不是可交付的回答质量**，要么充值，要么把 `LLM_MODEL` 换成更大的本地 chat 模型（§8.6）；
+10. ~~**DeepSeek 402 欠费**~~ → **v3.2 已收窄为「模型选择」问题并处置**：402 只是触发兜底的开关（503 ms 快速失败），
+    不决定兜底是谁。原先兜底一直是 `qwen2.5-coder:1.5b`，因为真正被读的键是 `OLLAMA_MODEL`（`backend/.env:57`），
+    而根 `.env` 里的 `LLM_MODEL` 是**死键**。现已改指本机已有的 `qwen2.5:7b`，并把 `API_REQUEST_TIMEOUT` 抬到 180 s
+    （7B 实测 5.5–6.0 tok/s，chat 模式 800 token 上限约需 133 s）。**DeepSeek 充值仍待办**，但已不再是质量瓶颈（§8.9）；
 11. **Chroma 索引打不开**：`looma_knowledge` 与诗词两个 collection 都初始化失败，导致 `sources=0`、诗词只返兜底文案。
     实测同一路径用**前台非沙箱**解释器可以正常打开（`collections: ['looma_knowledge']`），所以是**启动环境的文件锁**
     问题，不是库损坏（§8.6）。要让 RAG 真工作，looma 必须从普通终端起，不要从我这里的后台沙箱起；
@@ -680,9 +685,11 @@ sha256 `913d7300…6ec3` 后解压到 `~/.cache/chroma/onnx_models/all-MiniLM-L6
 
 两条**互相独立**的降级，别混成一条：
 
-1. **DeepSeek 402 欠费**：日志 `LLM provider deepseek failed: 402 Client Error: Payment Required`。
-   `LLM_PROVIDER_ORDER=deepseek,ollama` 于是兜底到 `LLM_MODEL=ollama/qwen2.5-coder:1.5b`
-   —— 一个 **1.5B 的 coder 模型**在答闲聊，所以那段 165 字回答语义通顺但跑题（自称「由阿里巴巴集团研发」）。
+1. **兜底模型的「选择」错，不是「有没有」错**（v3.2 已修，取证见 §8.9）：DeepSeek 402 只是**触发兜底的开关**，
+   它 503 ms 就快速失败，不拖慢链路。真正决定回答质量的是**兜底指向哪个模型**——而它一直指向
+   `qwen2.5-coder:1.5b`（本机最弱的一个），**不是**本机已有的 `qwen2.5:7b`。
+   ⚠️ 上一版把「自称由阿里巴巴集团研发」当成跑题证据，这是**判断错误**：Qwen 本就是阿里的模型，
+   那句话是事实陈述，不能当质量证据用。本版撤回该论据。
 2. **Chroma 打不开 → 无检索**：同一请求里 `ChromaDB init failed`，两种错误轮换出现
    —— `error returned from database: (code: 2570) disk I/O error` 与 `'RustBindingsAPI' object has no attribute 'bindings'`；
    诗词侧同样 `Poetry ChromaDB init failed`。所以 `sources=0`，诗词只返「换个心情试试？」。
@@ -715,6 +722,53 @@ chromadb.PersistentClient(path='backend/data/chroma')
 - **打 LAN IP 的脚本必须绕开沙箱**：`run.py` 的入口是 `http://192.168.3.96:3333`，沙箱会把它当外部网络拦截
   （stderr 里 `Sandbox Intercept Info`），结果是 L0 `/health` 403、L4 四项 403 —— 21:19 那次「5 条 FAIL」全是假的，
   21:21 非沙箱重跑同一份代码就是 29/3/1（§4）。
+
+### 8.9 v3.2：兜底模型改指 `qwen2.5:7b`（键名拓扑 + 取证）
+
+**先纠正 v3.1 的结论**：本机**根本没缺 7B**，`ollama list` 里有五个模型，
+`qwen2.5:7b`（7.6B / 4.68 GB）一直在，而且 `llm_usage` 里 2026-10-31 还有过一条成功记录。
+所以「DeepSeek 402 → 只能用 1.5B」这个因果链是错的：**402 只决定了「走兜底」，不决定「兜底是谁」**。
+
+**键名拓扑（这是真正卡住的地方）**
+
+| 文件 | 键 | 值 | 是否被代码读 |
+|---|---|---|---|
+| 根 `.env:11` | `LLM_MODEL` | `ollama/qwen2.5-coder:1.5b` | ❌ **死键**，全仓无任何 env 读取；`ollama/` 前缀也从没被剥离 |
+| `backend/.env:57` | `OLLAMA_MODEL` | `qwen2.5-coder:1.5b` | ✅ 唯一生效的键 |
+| 代码 | `OLLAMA_MODEL` | 默认 `qwen2.5-coder:1.5b` | `central_brain.py:197`、`app.py:177`、`admin_routes.py:379` |
+
+**优先级**：`dev.sh` 先 `set -a; source backend/.env`，再 `source $REPO_ROOT/.env` ⇒ **根 `.env` 覆盖前者**。
+根 `.env` 原先没有 `OLLAMA_MODEL`，于是 `backend/.env` 的 1.5b 存活下来 —— 这就是「明明写了 `LLM_MODEL`，
+却一直用 1.5b」的全部原因。
+
+⚠️ 另有一处写法不一致值得记：`app.py:177` 用 `config.get(k) or "…1.5b"`（空值会兜底），
+`central_brain.py:197` 用 `config.get(k, "…1.5b")`（键存在但为空则**不**兜底，会拿空串去请求）。
+当前因为值非空所以不炸，但只要有人把 `OLLAMA_MODEL=` 留空，ask 就会拿 `model=""` 打 Ollama。
+
+**处置（两行 env，零代码改动）**
+
+```
+根 .env      : 删死键 LLM_MODEL → OLLAMA_MODEL=qwen2.5:7b，并加 API_REQUEST_TIMEOUT=180
+backend/.env : OLLAMA_MODEL=qwen2.5-coder:1.5b → qwen2.5:7b（与根保持一致，防以后只起 backend 时退回 1.5b）
+```
+
+**为什么要同时抬超时**：7B 在本机实测 **5.5–6.0 tok/s**（131–147 token 用 25–29 s，M 系 Mac 无 GPU 加速）。
+而 `ASK_MODE_PRESETS["chat"].max_tokens = 800`（`central_brain.py:56`）⇒ 最坏约 **133 s**，
+旧默认 `API_REQUEST_TIMEOUT=90` 会把「长答案」变成「上游超时 → All LLM providers unavailable」。
+抬到 180 s 后 800 token 的理论上限才装得下。网关侧无超时（`Client::builder()` 未设 `timeout`，reqwest 默认不限），
+所以不需要同步改。
+
+**验收（重启后实测，`llm_usage` 审计表为准）**
+
+| 项 | 改前 | 改后 |
+|---|---|---|
+| 兜底实际模型 | `ollama / qwen2.5-coder:1.5b`（13:09:58，2241 ms） | **`ollama / qwen2.5:7b`**（13:53:54，3360 ms，status=ok） |
+| DeepSeek 侧 | `402 Payment Required` | 仍 402，但 **503 ms 快速失败**，不拖慢 |
+| `POST /v1/ask`「你好，你能做什么？」 | 200 / 6.21 s / 165 字（1.5B） | **200 / 8.2 s / 48 字**，`intent=rag conf=0.9`（7B） |
+| `sources` | 0 | 0（未变，仍受 §8.6 第 2 条沙箱限制，与模型无关） |
+
+**注意**：本次重启仍在我这边的**后台沙箱**里，所以 `sources` 依旧 0；要让 RAG 检索真工作，
+还是得在普通终端 `cd backend && ./dev.sh` 起一次。
 
 ## 9. 本轮提交、收工账与快照（v3.1）
 

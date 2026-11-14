@@ -114,8 +114,13 @@ python3 run.py --record        # 重新记录 baseline（接口行为基线）
 **三端问答已改判（v3.1）**：`/v1/ask` 的四棵树契约是 **3:1**（小程序 / iOS / 鸿蒙 `-deveco` 发
 `{query, session_history}` 读 `answer`；只有鸿蒙主克隆发 `{message}`），Tatha `:8010` 只认 `message`
 且三个 LLM key 全空 —— 网关原先的特判是「为一棵树配的」。已取消特判，`/v1/ask` 落 fallback 到 looma `:5200`，
-实测 **200 / 6.21s**。⚠️ 但内容层仍是降级态：DeepSeek **402 欠费** → Ollama 兜底、Chroma 在沙箱进程内打不开
+实测 **200 / 6.21s**。⚠️ 内容层仍有降级：DeepSeek **402 欠费**（503 ms 快速失败）、Chroma 在沙箱进程内打不开
 （`sources=0`，无检索）；`/v1/mbti` 仍 502（只有 tatha 有，且不需要 key）。详见 `PLAN.md` §8。
+
+**兜底模型已改指 7B（v3.2）**：402 只是触发兜底的开关，不决定兜底是谁。真正被代码读的键是 `OLLAMA_MODEL`
+（`central_brain.py:197`），根 `.env` 里的 `LLM_MODEL` 是**死键**——所以一直用着最弱的 `qwen2.5-coder:1.5b`。
+已改为本机已有的 `qwen2.5:7b`，并把 `API_REQUEST_TIMEOUT` 抬到 180 s（7B 实测 5.5–6.0 tok/s，800 token 上限约需 133 s）。
+`llm_usage` 审计行已从 `qwen2.5-coder:1.5b` 变为 `qwen2.5:7b`（`PLAN.md` §8.9）。
 
 **小程序端联调已实测通过（v3.0）**：微信开发者工具 → `planetx-miniprogram-thomas`（开关 `true`、LAN `:3333`）
 → api-gateway → looma，`401 → POST /v1/auth/wechat 200 → GET /v1/auth/profile 200` 序列复现一致，
