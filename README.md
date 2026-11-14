@@ -137,6 +137,12 @@ python3 run.py --record        # 重新记录 baseline（接口行为基线）
 tatha 的三个 LLM key 为空**不影响** `/v1/mbti`（规则计算），而 `ask` 已不路由到 tatha，无需配 key。
 ⇒ **内容层降级清单清零**：链上不再有「HTTP 通但内容降级」的端点。`PLAN.md` §8.12。
 
+⚠️ **配额日界是 UTC，北京时间 08:00 重置（v3.7）**：`looma` 的 `quota.py:93-94` 用
+`datetime.now(timezone.utc).date()` 做配额日期键 ⇒ 日重置在**北京时间 08:00**，不是本地零点。
+0–8 点做跨日验收时拿到的 429 是**预期**，别当「没重置」的 bug；`beta_free` 的可用窗口是
+每天 08:00 后的前 30 条未缓存提问；探针消耗会记到 UTC 前一天的行上，对账按 UTC 日期取行。
+这条只约束 looma（tatha 配额是进程内存字典，重启即清零）。详见 `PLAN.md` §7.8。
+
 **小程序端问答栏也已转绿（v3.5 核验）**：同一栏在 v3.0 栈上是 **502（Connection refused :8010）**；
 v3.4 栈上按小程序契约 `{query, session_history}` 经 `:3333/v1/ask` 拿到 **200 / 1.57 s**，
 `intent=rag`、`mode=chat`、`answer_len=152`、**`sources_n=3`**，内容与 iOS / 鸿蒙同源。
