@@ -1,4 +1,4 @@
-# 三端联调修订方案 v3.2（小程序端全链路通 + 身份面收口 + 三端问答查勘 + 兜底模型订正）
+# 三端联调修订方案 v3.3（小程序端全链路通 + 身份面收口 + 三端问答查勘 + 兜底模型与密钥订正）
 
 > 2026-11-14 12:45–21:25 实测与执行记录。  
 > v2 提出方案；v2.1 记录身份迁移与 8 条 404 收敛；v2.2 补冒烟读侧的 3 步 401、纠正一处失实记录；  
@@ -22,6 +22,10 @@
 > v3.2 **订正 §8.6 的归因**：DeepSeek 402 **不是**回答质量的主因，它只是**触发兜底的开关**（503ms 快速失败）。
 > 真因是兜底模型的**选择**——`.env` 里的 `LLM_MODEL` 是**死键**（全仓无代码引用），代码只读 `OLLAMA_MODEL`，
 > 而该键的值一直是 `qwen2.5-coder:1.5b`；本机早已装好 `qwen2.5:7b`（4.68 GB），改一行即由 7B 伺服（§8.9）。
+> v3.3 **再订正一次归因：「402 欠费」是误判，真因是运行时用错了 key**。本机存在两把 DeepSeek key：
+> 根 `.env` 那把余额 **-0.02 CNY**（`is_available=false`），`backend/.env` 那把 **168.88 CNY**（可用）；
+> 而 `dev.sh` 后 source 根 `.env`，把好 key 覆盖掉了。已停用根 `.env` 的 key，DeepSeek 随即一次成功
+> （重启后 `deepseek failed` 计数 **0**，三条 ask 1.62 s / 2.54 s / 2.70 s）（§8.10）。
 
 ## 0. 环境事实
 
@@ -32,7 +36,7 @@
 | :3333  | `api-gateway`，重启后 **不带** `ZERVI_DEV_AUTH`，`/v1/auth/*` 全部 fallback 到 :5200                    |
 | :3333 `/v1/ask` | **v3.1 起走链尾 fallback → :5200**（原 `post(tatha::ask)` 已注释，§8.4）；`/v1/mbti` 仍显式转 :8010 |
 | :8010  | **无进程**（tatha 未起）。它只承载 `/v1/mbti` 与 `/v1/auth/verify`；`/v1/mbti` 现在 502                |
-| LLM    | `LLM_PROVIDER_ORDER=deepseek,ollama`；deepseek 返 **402 Payment Required**（欠费），实际由 `ollama/qwen2.5-coder:1.5b` 兜底 |
+| LLM    | 设计顺序 `LLM_PROVIDER_ORDER=deepseek,ollama`（**DeepSeek 优先、Ollama 兜底**），运行时日志确认 deepseek 先试。<br>v3.3 前：deepseek 返 **402**，实际由 `ollama/qwen2.5-coder:1.5b` 兜底；**402 的原因是运行时用错了 key**（根 `.env` 那把余额 -0.02 覆盖了 `backend/.env` 那把 168.88），非账户欠费。已停用后 deepseek **一次成功 0 失败**（§8.10） |
 | Chroma | `~/.cache/chroma/onnx_models/all-MiniLM-L6-v2/onnx/` 六件齐（83,178,821 B，sha256 `913d7300…6ec3`）；**进程内仍打不开**，见 §8.6 |
 | :5433  | 无进程；`pgvector` 在 looma 代码里仅 `config.py:101` 声明、**无调用点**，不阻塞                                   |
 | SQLite | `looma-zervi-dev/backend/data/looma.db`，**73 用户（58 有邮箱）**；四个名册账号 id 是 `…0001~0004`（v2.9 对齐，21:24 实测）  |
@@ -404,10 +408,11 @@ L6 的 `PG ⊆ SQLite` 在 v2.9 后仍是 **缺失 0**（PG 30 / SQLite 57 有�
    详见 §7.3——换启动方式后要重新确认「登录不建号」是否仍成立。**v3.1 重启后已复验：仍不建号（73→73，delta=0）**；
 9. **`/v1/mbti` 仍 502**（tatha `:8010` 未起）。这条与 `/v1/ask` 是两码事：mbti 只有 tatha 有，且不需要任何 LLM key，
    起 tatha 就能救；但 `TATHA_BASE_URL` 同时管两条，改的时候别再让 ask 走回去（§8.7）；
-10. ~~**DeepSeek 402 欠费**~~ → **v3.2 已收窄为「模型选择」问题并处置**：402 只是触发兜底的开关（503 ms 快速失败），
-    不决定兜底是谁。原先兜底一直是 `qwen2.5-coder:1.5b`，因为真正被读的键是 `OLLAMA_MODEL`（`backend/.env:57`），
-    而根 `.env` 里的 `LLM_MODEL` 是**死键**。现已改指本机已有的 `qwen2.5:7b`，并把 `API_REQUEST_TIMEOUT` 抬到 180 s
-    （7B 实测 5.5–6.0 tok/s，chat 模式 800 token 上限约需 133 s）。**DeepSeek 充值仍待办**，但已不再是质量瓶颈（§8.9）；
+10. ~~**DeepSeek 402 欠费**~~ → **v3.3 定案：不是欠费，是用错 key**。根 `.env` 里那把 `sk-73fd8…` 余额 **-0.02 CNY**，
+    而 `backend/.env` 里那把 `sk-1fc74…` 余额 **168.88 CNY** 一直可用；`dev.sh` 后 source 根 `.env` 把好 key 覆盖了。
+    已停用根 `.env` 的那行（key 只在 `backend/.env` 维护，部署脚本也只读那份），DeepSeek 立即接手：
+    重启后 `deepseek failed` 计数 0，三条 ask 分别 1.62 s / 2.54 s / 2.70 s（§8.10）。
+    另附一条同源发现：**DeepSeek 成功路径不写 `llm_usage` 审计**（`central_brain.py:173` 提前 `return`），见 §8.10；
 11. **Chroma 索引打不开**：`looma_knowledge` 与诗词两个 collection 都初始化失败，导致 `sources=0`、诗词只返兜底文案。
     实测同一路径用**前台非沙箱**解释器可以正常打开（`collections: ['looma_knowledge']`），所以是**启动环境的文件锁**
     问题，不是库损坏（§8.6）。要让 RAG 真工作，looma 必须从普通终端起，不要从我这里的后台沙箱起；
@@ -685,11 +690,12 @@ sha256 `913d7300…6ec3` 后解压到 `~/.cache/chroma/onnx_models/all-MiniLM-L6
 
 两条**互相独立**的降级，别混成一条：
 
-1. **兜底模型的「选择」错，不是「有没有」错**（v3.2 已修，取证见 §8.9）：DeepSeek 402 只是**触发兜底的开关**，
-   它 503 ms 就快速失败，不拖慢链路。真正决定回答质量的是**兜底指向哪个模型**——而它一直指向
-   `qwen2.5-coder:1.5b`（本机最弱的一个），**不是**本机已有的 `qwen2.5:7b`。
-   ⚠️ 上一版把「自称由阿里巴巴集团研发」当成跑题证据，这是**判断错误**：Qwen 本就是阿里的模型，
-   那句话是事实陈述，不能当质量证据用。本版撤回该论据。
+1. **不是「欠费」，是「用错 key」；也不是「没 7B」，是「没指到 7B」**（v3.2 / v3.3 两次订正，取证见 §8.9、§8.10）：
+   - v3.2 查明兜底指向的是本机最弱的 `qwen2.5-coder:1.5b`，而 `qwen2.5:7b` 一直在（4.68 GB）；
+   - v3.3 查明 402 的根因是**运行时用了一把余额 -0.02 的旧 key**——根 `.env` 覆盖了 `backend/.env` 里那把 168.88 的好 key。
+     **账户本身有钱**，是「用错了钥匙」。停用旧 key 后 DeepSeek 一次成功、0 失败。
+   ⚠️ v3.1 曾把「自称由阿里巴巴集团研发」当跑题证据，这是**判断错误**：Qwen 本就是阿里的模型，
+   那句话是事实陈述，不能当质量证据用。该论据已撤回。
 2. **Chroma 打不开 → 无检索**：同一请求里 `ChromaDB init failed`，两种错误轮换出现
    —— `error returned from database: (code: 2570) disk I/O error` 与 `'RustBindingsAPI' object has no attribute 'bindings'`；
    诗词侧同样 `Poetry ChromaDB init failed`。所以 `sources=0`，诗词只返「换个心情试试？」。
@@ -763,12 +769,70 @@ backend/.env : OLLAMA_MODEL=qwen2.5-coder:1.5b → qwen2.5:7b（与根保持一�
 | 项 | 改前 | 改后 |
 |---|---|---|
 | 兜底实际模型 | `ollama / qwen2.5-coder:1.5b`（13:09:58，2241 ms） | **`ollama / qwen2.5:7b`**（13:53:54，3360 ms，status=ok） |
-| DeepSeek 侧 | `402 Payment Required` | 仍 402，但 **503 ms 快速失败**，不拖慢 |
+| DeepSeek 侧 | `402 Payment Required` | v3.2 时仍 402（503 ms 快速失败）；**v3.3 查明是用错 key，停用后一次成功**（§8.10） |
 | `POST /v1/ask`「你好，你能做什么？」 | 200 / 6.21 s / 165 字（1.5B） | **200 / 8.2 s / 48 字**，`intent=rag conf=0.9`（7B） |
 | `sources` | 0 | 0（未变，仍受 §8.6 第 2 条沙箱限制，与模型无关） |
 
 **注意**：本次重启仍在我这边的**后台沙箱**里，所以 `sources` 依旧 0；要让 RAG 检索真工作，
 还是得在普通终端 `cd backend && ./dev.sh` 起一次。
+
+### 8.10 v3.3：「402 欠费」是误判 —— 本机有两把 key，好的那把被覆盖了
+
+**触发**：Jason 直接去查了 key `sk-1fc74…`，反馈「没有欠费」。核实结果：他查的这把**确实有钱**，
+但**不是运行时在用的那把**。
+
+**取证（两把 key 分别打 DeepSeek 官方接口，2026-11-14 22:0x）**
+
+| key 来源 | 前缀 | `/user/balance` | `is_available` | `POST /chat/completions` |
+|---|---|---|---|---|
+| 根 `.env`（**dev.sh 后 source，覆盖前者**） | `sk-73fd8…` | **-0.02 CNY** | `false` | **402 `insufficient_balance_error`** |
+| `backend/.env`（Jason 查的这把） | `sk-1fc74…` | **168.88 CNY** | `true` | **200**（正常返回） |
+
+⇒ **不是账户欠费，是「拿错了钥匙」**：`dev.sh` 的加载顺序是
+`source backend/.env`（178 行）→ `source $REPO_ROOT/.env`（181 行），后者**覆盖**前者，
+而根 `.env` 里恰好放着一把余额耗尽的旧 key。
+
+**为什么 key 该只放在 `backend/.env`**：部署脚本只认这一份 ——
+`scripts/deploy-overseas.sh:92` 用 `backend/.env` 建配置、`scripts/deploy-cloud-internal-test.sh:77` 只 scp `backend/.env`。
+根 `.env` 在本机只是「本地覆盖层」，把它当密钥真源用就会与云端分裂成两把。
+
+**处置**：根 `.env` 的 `DEEPSEEK_API_KEY` 整行注释停用（并写明原因），key 只在 `backend/.env` 维护。
+重启后实测：
+
+| 项 | 结果 |
+|---|---|
+| 重启后 `LLM provider deepseek failed` 出现次数 | **0** |
+| `POST /v1/ask` ×3（RAG / 通用问句） | 200 / **1.62 s** / 282 字；200 / **2.54 s** / 452 字；200 / **2.70 s** / 244 字 |
+| 内容质量 | 有结构、有要点、贴合提问（RAG vs 微调的区别、量化成果的价值），非模板 |
+
+**同一轮挖出的第二个隐蔽问题：DeepSeek 成功不写审计**
+
+`_call_llm`（`central_brain.py:139`）里，`deepseek` 分支在
+`central_brain.py:173` 就直接 `return msg.get("content")...`，而 `_record_llm_usage(...)` 写在循环末尾
+（`central_brain.py:207`）。于是：
+
+| provider | 成功是否写 `llm_usage` | 失败是否写 |
+|---|---|---|
+| deepseek | ❌ **不写**（提前 return） | ✅ 写（except 块里） |
+| openai / ollama | ✅ 写（`text=` 后落到底部） | ✅ 写 |
+
+后果有三条，都值得记：
+1. **成本/用量看板长期少算 DeepSeek**（它才是最常成功的那个），quota 折算会偏；
+2. **反向可用来判读**：重启后 `llm_usage` 没有新行 + 日志里也没有 `deepseek failed` + 响应 2.5 s 级
+   ⇒ 只可能是 DeepSeek 成功（这是本轮确认真源的推理链）；
+3. 我上一轮拿 `llm_usage` 当「7B 在伺服」的证据仍然成立（那条是 ollama 分支写的），
+   但**不能**用它判断 deepseek 是否在工作 —— 它的成功是隐形的。
+
+另：审计整体是「静默可失败」的（`_record_llm_usage` 里 `if db is None: return`，且整段 `except: pass`），
+所以「没有审计行」永远不能单独当作「没有调用」的证据。同轮已验证库写正常
+（`query_logs` 22:10 有新行），排除「SQLite 写失败」这个解释。
+
+**建议但未执行**（都动 `looma-zervi-dev` 的代码/模板，等拍板）：
+1. `central_brain.py:173` 改成赋值后落到底部，让 deepseek 成功也写审计；
+2. `.env.example:93` 是 `OLLAMA_MODEL=`（空），而 `central_brain.py:197` 用 `config.get(k, default)`——
+   键存在但为空时**不兜底**，会拿 `model=""` 打 Ollama；改成 `config.get("OLLAMA_MODEL") or "…"` 与 `app.py:177` 一致；
+3. 根 `.env` 与 `backend/.env` 的 `LLM_PROVIDER_ORDER` 不一致（`deepseek,ollama` vs `deepseek,ollama,openai`），
+   两个 `.env.example` 之间也不一致（`deepseek,ollama,openai` vs `openai,deepseek,ollama`）——需要对口径。
 
 ## 9. 本轮提交、收工账与快照（v3.1）
 
@@ -829,7 +893,7 @@ backend/.env : OLLAMA_MODEL=qwen2.5-coder:1.5b → qwen2.5:7b（与根保持一�
 |---|---|
 | 服务 | `:3333` api-gateway（PID 44611，**不带** `ZERVI_DEV_AUTH`，`origin/main=509aab9` 的构建）、`:5200` looma（21:16 起，两进程）、`:3003`/`:3004` rust 服务 |
 | 未起 | `:8010` tatha（`/v1/mbti` 502）、`:3010` company-service（7 条 enterprise 502）、`:5433` pgvector（无消费方） |
-| `/v1/ask` | **200**（走 looma；`sources=0`，DeepSeek 402 → Ollama 兜底） |
+| `/v1/ask` | **200**（走 looma；`sources=0`）。v3.3 起由 **DeepSeek 直接伺服**（1.6–2.7 s），不再依赖 Ollama 兜底 |
 | 冒烟 | PASS=11 FAIL=0 |
 | 验收器 | 29 通过 / 3 警告 / 1 失败（唯一失败 L1 三端入口不一致）；**必须非沙箱跑** |
 | SQLite / PG | 73 用户（58 有邮箱）/ 32 用户（31 有邮箱）；名册 4 行 id 两侧逐行相等，L6 缺失 0 |
@@ -838,3 +902,9 @@ backend/.env : OLLAMA_MODEL=qwen2.5-coder:1.5b → qwen2.5:7b（与根保持一�
 **一句话结论（v3.1）**：问答栏的**阻断点不在 tatha**，在「网关把 `/v1/ask` 特判给了一个契约相反且没有模型的上游」；
 路由改正后三端契约同时成立、HTTP 已通。剩下两件是**环境/账号**问题而不是代码问题：
 DeepSeek 欠费（回答质量）与沙箱启动（RAG 检索）。`/v1/mbti` 是唯一还需要 tatha 的端点，且与 ask 无关。
+
+**一句话结论更新（v3.3）**：上面那句「DeepSeek 欠费」**不准确** —— 账户有钱（168.88 CNY），
+真实情况是**运行时用了另一把余额为 -0.02 的旧 key**（根 `.env` 覆盖 `backend/.env`）。停用后 DeepSeek 直接伺服，
+问答质量与延迟一并解决（1.6–2.7 s）。所以本轮两次归因（先怪欠费、再怪 1.5B 模型）**都是错的**，
+真因分别是「用错 key」和「兜底模型键名写错」（`LLM_MODEL` 死键 / 真正生效的是 `OLLAMA_MODEL`）。
+现在唯一剩下的环境问题是**沙箱启动导致 Chroma 打不开、RAG 无检索**，需要普通终端起 looma。
