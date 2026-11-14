@@ -1,6 +1,6 @@
-# 三端联调修订方案 v3.5（小程序端全链路通 + 身份面收口 + 三端问答查勘 + 兜底模型与密钥订正 + 审计落库与 provider 区域基线 + 配额闸门口径）
+# 三端联调修订方案 v3.6（小程序端全链路通 + 身份面收口 + 三端问答查勘 + 兜底模型与密钥订正 + 审计落库与 provider 区域基线 + 配额闸门口径 + 内容层降级清零）
 
-> 2026-11-14 12:45–23:30 实测与执行记录。  
+> 2026-11-14 12:45 – 11-15 00:4x 实测与执行记录。  
 > v2 提出方案；v2.1 记录身份迁移与 8 条 404 收敛；v2.2 补冒烟读侧的 3 步 401、纠正一处失实记录；  
 > v2.3 收窄「留 TODO」与「缺失 0」两处口径；v2.4 给 §2 的小程序行**标上克隆名**（两棵树改法不同）；  
 > v2.5 查清 `config.ts` 乱码进入点与两棵树的关系，收窄「干净文本在 -thomas」这句话；  
@@ -43,6 +43,11 @@
 > ③ **新增 §7.7**：`beta_free` 当日 `ask` 配额 `30/30` 已满，实测未缓存问题返 **429 `quota_exceeded`**；
 > 并查清闸门在**缓存之后**（命中缓存既不烧配额也不受满额影响）。另查出第二道门槛：`/v1/ask` 还带
 > `@require_consent("ask_rag")`，`…0002` 虽额度无限却**无授权**（403），故替代账号应选 **`…0003`/`…0004`**（实测 200 / 1.14 s）。
+> v3.6 **tatha 起来了，内容层降级清零**（11-15 00:3x–00:4x）：`:8010` 上的 tatha 用
+> `PYTHONPATH=src .venv/bin/python -m uvicorn tatha.api.app:app --port 8010` 起服务，
+> `POST /v1/mbti` **直连与经网关均 200**（`ISTJ`、confidence=100），且经网关 `/v1/ask` 复测仍落 looma
+> （200 / 1.36 s / `sources_n=3`）——路由改判未被回退。§0 的「未起服务」清单与 §8.6/§8.11 的
+> 「内容层只剩 /v1/mbti 502」随之**全部关闭**（§8.12、§9.9）。
 
 ## 0. 环境事实
 
@@ -53,7 +58,7 @@
 | 桩      | 已停；乱写路径返回真 `404 {"error":"not_found","message":"Endpoint … not found…"}`                      |
 | :3333  | `api-gateway`，重启后 **不带** `ZERVI_DEV_AUTH`，`/v1/auth/*` 全部 fallback 到 :5200                    |
 | :3333 `/v1/ask` | **v3.1 起走链尾 fallback → :5200**（原 `post(tatha::ask)` 已注释，§8.4）；`/v1/mbti` 仍显式转 :8010 |
-| :8010  | **无进程**（tatha 未起）。它只承载 `/v1/mbti` 与 `/v1/auth/verify`；`/v1/mbti` 现在 502                |
+| :8010  | **tatha 已起（v3.6）**：`planetx-tatha-main` 仓，`PYTHONPATH=src .venv/bin/python -m uvicorn tatha.api.app:app --host 127.0.0.1 --port 8010`；`/v1/mbti` 直连与经网关均 **200**（§8.12）。它承载 `/v1/mbti` 与 `/v1/auth/verify`；⚠️ 无持久化依赖（纯内存），但由自动化侧后台起的实例**会随会话结束被回收**，持久运行请 Jason 在终端起 |
 | LLM    | **区域合规基线（v3.4 代码化）**：境内 `deepseek,ollama`、海外 `openai,ollama`，两区都保留本地 ollama 兜底。<br>本机为境内：设计顺序 `deepseek,ollama`，运行时日志确认 deepseek 先试。<br>v3.3 前：deepseek 返 **402**，实际由 `ollama/qwen2.5-coder:1.5b` 兜底；**402 的原因是运行时用错了 key**（根 `.env` 那把余额 -0.02 覆盖了 `backend/.env` 那把 168.88），非账户欠费。已停用后 deepseek **一次成功 0 失败**（§8.10），且**成功也写审计**了（`b06e03f`，§8.11） |
 | Chroma | 模型六件齐（83,178,821 B，sha256 `913d7300…6ec3`）；**库本身健康**：`looma_knowledge=12`、`poetry_full=78,656`（只读+immutable 直查）。打不开只在「进程带沙箱标记」时发生（§8.6），且并发第二进程读同一库会报 `2570` → 数条数必须用 §8.11 的只读方式 |
 | :5433  | 无进程；`pgvector` 在 looma 代码里仅 `config.py:101` 声明、**无调用点**，不阻塞                                   |
@@ -999,7 +1004,39 @@ c.execute("""SELECT c.name, COUNT(e.id) FROM embeddings e
 ```
 
 **本版仍未做**：① `central_brain.py:197` 的 `OLLAMA_MODEL` 仍用 `config.get(k, default)`（空值不兜底，见 §8.10 建议 2）；
-② 鸿蒙主克隆 `AiChatPage.ets` 仍未编译（§9.2）；③ `/v1/mbti` 仍 502（要 tatha，§8.7）。
+② 鸿蒙主克隆 `AiChatPage.ets` 仍未编译（§9.2）；③ ~~`/v1/mbti` 仍 502~~ → **v3.6 已收**（§8.12）。
+
+### 8.12 tatha 起服，`/v1/mbti` 收口（v3.6，内容层降级清零）
+
+**启动方式**（`zervi-rust/docs/local-full-test.md:88` 记载的正式命令，实际目录是 `planetx-tatha-main`）：
+
+```bash
+cd /Applications/ServBay/www/planetx-tatha-main
+PYTHONPATH=src .venv/bin/python -m uvicorn tatha.api.app:app --host 127.0.0.1 --port 8010
+```
+
+要点（文档原话）：**不要用 `uv run` 启动**（会按锁文件重拉依赖）；`.venv/bin/uvicorn` 解释器路径是坏的，
+必须 `python -m uvicorn` + `PYTHONPATH=src`。
+
+**为什么它能由自动化侧安全起**：tatha **无持久化依赖**——`src/tatha` 里没有任何 `chromadb`/`sqlite` 引用，
+配额是进程内存字典（`tatha/api/quota.py` 的 `_memory`），所以没有 looma 那个「沙箱标记 → Chroma 2570」的坑。
+
+**契约**：`POST /v1/mbti` 的 body 是 **`{"text": <用户自述>}`**（`schemas.py:8`，不走登录/配额/中央大脑）；
+自述短于 20 字或没有性格关键词时不会产出类型。
+
+**复测读数（11-15 00:4x，自述偏 ISTJ）**
+
+| 路径 | 结果 |
+|---|---|
+| 直连 `:8010/v1/mbti` | **200 / 0.028 s**：`mbti_type=ISTJ`、`mbti_confidence=100.0`、`undetermined_axes=[]` |
+| 经网关 `:3333/v1/mbti` | **200 / 0.023 s**，同一结果 |
+| 经网关 `:3333/v1/ask`（`…0003`） | **200 / 1.36 s**：`intent=rag`、`answer_len=56`、`sources_n=3` —— 证明 v3.1 的路由改判**未被回退**，`ask` 仍落 looma |
+
+**两条运行时提醒**：
+1. Jason 之前起的实例（PID 6861）后来消失了（00:33 复查时 `ps`/`lsof` 全空）。自动化侧后台起的实例
+   **会随会话/终端生命周期被回收**——要长期在位，请在自己终端跑上面那条命令。
+2. tatha 的三个 LLM key 仍是空的（`.env`），但这**不影响 `/v1/mbti`**（它是规则计算，`evaluate_text`）；
+   只影响 `/v1/ask`——而 `ask` 现在已经不路由到 tatha 了（§8.4），所以**无需配 key**。
 
 ## 9. 本轮提交、收工账与快照（v3.1）
 
@@ -1129,4 +1166,21 @@ DeepSeek 欠费（回答质量）与沙箱启动（RAG 检索）。`/v1/mbti` �
 不再是「三棵树能用、一棵树待验」。**三端问答栏至此 HTTP、内容、检索三项全通。**
 本版只新增一条会咬人的事实：`beta_free` 当日 `ask` 配额已顶格 30/30，未缓存提问返 **429**，
 而闸门位于**缓存之后**——所以「偶尔还能 200」不代表配额没满。后续任何以名册账号做的问答验收，
-请用 `…0002`/`…0003`（99999 档），别把 429 误读成链路回归。
+请用 `…0003`（额度与 `ask_rag` 授权双满足；`…0002` 缺授权会 403，见 §7.7 订正），别把 429/403 误读成链路回归。
+
+### 9.9 v3.6 tatha 收口快照（11-15 00:4x）
+
+| 项 | 值 |
+|---|---|
+| 服务 | `:3333` 网关（200）、`:5200` looma `b06e03f`（Terminal 起）、`:8010` tatha（**新起**，uvicorn PID 11635） |
+| `/v1/mbti` | 直连与经网关均 **200**，`ISTJ / confidence=100`（§8.12） |
+| `/v1/ask` | 经网关 **200 / 1.36 s**、`intent=rag`、`sources_n=3` —— 路由改判未回退 |
+| 未起 | `:3010` company-service（7 条 enterprise 502）、`:5433` pgvector（无消费方） |
+| 内容层降级 | **清零**。`sources=0`（v3.4 收）与 `/v1/mbti` 502（本版收）都已关闭 |
+
+**一句话结论更新（v3.6）**：内容层降级清单**全部清零**——三端问答栏（HTTP/内容/检索）与
+`/v1/mbti` 都是真实 200，整条链上不再有任何「看起来通了但内容是降级态」的端点。
+本轮还剩的非阻断项只有两类：**环境**（`:3010` 未起；`5433` 无消费方不阻塞）与**工程债**
+（`OLLAMA_MODEL` 的 `.get` 陷阱、鸿蒙主克隆未编译、两棵小程序树与 iOS 的收工账）。
+另外记住两条运维事实：tatha 用 `PYTHONPATH=src … python -m uvicorn` 起、**别用 `uv run`**；
+自动化侧后台起的实例（tatha 与 looma 一样）会随会话回收，长期在位请人工终端起。

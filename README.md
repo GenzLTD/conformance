@@ -95,7 +95,7 @@ python3 run.py --record        # 重新记录 baseline（接口行为基线）
 4. **退出码即结论**：`run.py` 返回非 0 就是没过，可直接挂 CI / pre-push；
 5. **分层可定位**：红了直接看层号——L1 是地址，L2/L3 是接口面，L4 是鉴权，L5 是端内守卫。
 
-## 八、当前状态（2026-11-14 23:1x 实测，三端问答栏全通 + 身份面已收口）
+## 八、当前状态（2026-11-15 00:4x 实测，三端问答栏全通 + 身份面已收口 + 内容层降级清零）
 
 - **身份面已统一（写侧 + 读侧 + id 口径）**：19 个仅 PG 存在的账号按原 id/hash 迁入 SQLite（缺失 0，**按 `lower(email)` 对拍**；按 id 曾有 4 条种子行错位，**v2.9 已对齐、现已逐行相等**，见 `PLAN.md` 第 1 节末与 §6），网关以 `env -u ZERVI_DEV_AUTH` 重启，`/v1/auth/*` 全部落到 looma。读侧 v2.2 补了 **JIT 投影建档**：looma 新注册账号首次访问业务服务时按 `sub` 在 PG 建投影行（`email_hash=sha256(trim+lower)`、`supabase_uid=NULL`），此前这类账号在 `Required` 端点一律 401。详见 `PLAN.md` 第 1、3、6 节。
 - **8 条 404 全部收敛**：6 条是「声明大于实现」的契约噪声（死常量/文档注释，已清），1 条是真实调用方式错误（`logout` 改清本地凭证），1 条是业务 404 误判（新增 `DOMAIN_404` 分类）。
@@ -126,7 +126,16 @@ python3 run.py --record        # 重新记录 baseline（接口行为基线）
 `deepseek/deepseek-chat/ok`。库本身一直健康（`looma_knowledge=12`、`poetry_full=78,656`，只读+immutable 直查）。
 ⚠️ 两个坑：① **别从自动化工具侧起 looma**（会带沙箱标记 → `2570 disk I/O error` → `sources=0`）；
 ② 数 Chroma 条数不能用 `PersistentClient`（库被运行中的 looma 持有时，第二个进程同样报 `2570`）。
-⇒ 内容层降级现在只剩 `/v1/mbti` 的 502（要 tatha）。`PLAN.md` §8.11。
+⇒ 内容层降级最后一块 `/v1/mbti` 也已收口，见下段。
+
+**`/v1/mbti` 已收口（v3.6，内容层降级清零）**：tatha 在 `planetx-tatha-main` 用
+`PYTHONPATH=src .venv/bin/python -m uvicorn tatha.api.app:app --host 127.0.0.1 --port 8010` 起服
+（**别用 `uv run`**，`.venv/bin/uvicorn` 解释器路径是坏的）。`POST /v1/mbti` 契约是
+`{"text": <自述>}`（≥20 字含性格关键词才出类型），**直连与经网关均 200**（`ISTJ / conf=100`）；
+经网关 `/v1/ask` 复测仍 200 / `sources_n=3`，路由改判未被回退。tatha 无 chroma/sqlite 依赖
+（纯内存配额），没有 looma 那个沙箱坑，但**自动化侧后台起的实例会随会话回收**——长期在位请人工终端起。
+tatha 的三个 LLM key 为空**不影响** `/v1/mbti`（规则计算），而 `ask` 已不路由到 tatha，无需配 key。
+⇒ **内容层降级清单清零**：链上不再有「HTTP 通但内容降级」的端点。`PLAN.md` §8.12。
 
 **小程序端问答栏也已转绿（v3.5 核验）**：同一栏在 v3.0 栈上是 **502（Connection refused :8010）**；
 v3.4 栈上按小程序契约 `{query, session_history}` 经 `:3333/v1/ask` 拿到 **200 / 1.57 s**，
