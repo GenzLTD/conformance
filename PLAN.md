@@ -1,4 +1,4 @@
-# 三端联调修订方案 v3.7（小程序端全链路通 + 身份面收口 + 三端问答查勘 + 兜底模型与密钥订正 + 审计落库与 provider 区域基线 + 配额闸门口径 + 内容层降级清零 + 配额日界 UTC）
+# 三端联调修订方案 v3.8（小程序端全链路通 + 身份面收口 + 三端问答查勘 + 兜底模型与密钥订正 + 审计落库与 provider 区域基线 + 配额闸门口径 + 内容层降级清零 + 配额日界 UTC + 鸿蒙编译闭环与缓存 TTL 口径）
 
 > 2026-11-14 12:45 – 11-15 00:4x 实测与执行记录。  
 > v2 提出方案；v2.1 记录身份迁移与 8 条 404 收敛；v2.2 补冒烟读侧的 3 步 401、纠正一处失实记录；  
@@ -55,6 +55,13 @@
 > 0–8 点做跨日验收时 429 是**预期**，别当「没重置」的 bug。
 > 同轮 **§9.11**：iOS 端（Xcode Device Hub，iPhone 17 Pro · iOS 26.5 模拟器）复验 v3.6——
 > 冷启动恢复链、母舰任务态、同源 LAN 的 ask/mbti 控制读数全部相符；底栏三栏 AX/HID 不可达（例行限制）。
+> v3.8 **鸿蒙端核验收口**（11-15 01:0x，并行会话真机核验 + 本会话取证确认）：
+> ① **订正 §9.2 等五处「AiChatPage 未编译」**——23:03 已编译装机（HAP 23:03:06 / versionCode 1000002），
+> 23:04 起三轮运行时验证（真实回答+参考来源、本轮 429 分支），铁证 `llm_usage` `15:04:39 UTC = 23:04 CST`
+> `deepseek/ok 300→98 tok 1158ms`；② **新增 §7.9**：答案缓存 TTL 只有 **120 秒**（`ask_routes.py:33`），
+> §7.7「缓存不烧配额」**只在 120 s 内成立**；③ **补记 P1 隐私门缺陷与修复**（§9.12）；
+> ④ `b2167a2`（build-profile 模板化）已推 `PlanetX-harmony` origin，`d4cae9e` 与其字节级等价、无需推；
+> ⑤ 遗留：含口令的旧 build-profile 仍在远端**历史**里，彻底清除需改写历史+强推（待拍板）。
 
 ## 0. 环境事实
 
@@ -742,6 +749,20 @@ def _today_key() -> str:
 **适用范围**：这条只约束 **looma**（`src/utils/quota.py`）。tatha 的配额是进程内存字典
 （`tatha/api/quota.py`，无 `_today_key`），不走 DB 日界；tatha 重启即清零，验收 tatha 侧配额时另算。
 
+### 7.9 答案缓存 TTL 只有 120 秒——「缓存不烧配额」的适用窗口（v3.8 补记）
+
+`src/api/routes/ask_routes.py:33 _RESULT_CACHE_TTL = 120`（**秒**，进程内存缓存；`:44` 判过期）。
+⇒ §7.7 的「命中缓存既不烧配额、也不受满额影响」**只在同一进程的 120 s 内成立**：
+
+- 问过的问题 **2 分钟后**缓存即失效，重发会落到配额闸——已满时同样 429；
+- looma 重启（或 dev reloader 换进程）缓存**全空**；
+- 因此**跨小时/跨进程的验收不能指望缓存兜住**，未缓存问题一律走配额；
+- 顺带订正并行会话早前的一个判断：昨晚 23:04 那次 App 问答**不是**缓存命中，
+  是真实 LLM 调用（`llm_usage` 有留痕 `15:04:39 UTC＝23:04 CST`，`deepseek/ok 300→98 tok 1158ms`）。
+
+**真机复现（鸿蒙 App，01:0x）**：缓存问（昨晚问过的「六域里学习域…」）超时后重发 → 同样 429
+「❌ 当日配额已用尽」+ 横幅——行为与代码完全自洽；App 新契约的 `error=quota_exceeded` 分支渲染正常（§9.12）。
+
 ## 8. 三端问答（`/v1/ask`）查勘与处置（v3.1；v3.4 复测与代码收口见 §8.11）
 
 > 触发：三端报告都把问答栏记成「只差 tatha `:8010` 没起」。这个结论**不对**——起 tatha 解决的是三个问题里
@@ -1041,7 +1062,7 @@ c.execute("""SELECT c.name, COUNT(e.id) FROM embeddings e
 ```
 
 **本版仍未做**：① `central_brain.py:197` 的 `OLLAMA_MODEL` 仍用 `config.get(k, default)`（空值不兜底，见 §8.10 建议 2）；
-② 鸿蒙主克隆 `AiChatPage.ets` 仍未编译（§9.2）；③ ~~`/v1/mbti` 仍 502~~ → **v3.6 已收**（§8.12）。
+② ~~鸿蒙主克隆 `AiChatPage.ets` 仍未编译~~ → **v3.8 已收**（23:03 编译装机、23:04 起三轮运行时验证，§9.12）；③ ~~`/v1/mbti` 仍 502~~ → **v3.6 已收**（§8.12）。
 
 ### 8.12 tatha 起服，`/v1/mbti` 收口（v3.6，内容层降级清零）
 
@@ -1095,7 +1116,7 @@ PYTHONPATH=src .venv/bin/python -m uvicorn tatha.api.app:app --host 127.0.0.1 --
 
 | 位置 | 现状 | 为什么不动 |
 |---|---|---|
-| `PlanetX-harmony/.../AiChatPage.ets` | 已改契约（§8.4-4） | **未编译**（需要 DevEco `assembleHap`）。没编译过的 ArkTS 不进仓库 |
+| `PlanetX-harmony/.../AiChatPage.ets` | 已改契约（§8.4-4） | **已编译装机并三轮运行时验证**（v3.8 收口：HAP 23:03:06 / versionCode 1000002；23:04 真实回答+参考来源；01:0x 429 分支，§9.12）。没编译过的 ArkTS 不进仓库——本条即编译证据 |
 | `PlanetX-harmony` 另 7 个 M + 1 个未跟踪（`PrivacyStore.ets`） | LAN 源、适配器、`Index`/`EntryAbility` 等 | 属联调配置与既有工作区改动，收工时统一处理 |
 | `PlanetX-harmony-deveco` 4 个 M | 同上 | 同上 |
 | 两个鸿蒙的 `build-profile.json5` 模板化 | 各一笔**本地**提交（`b2167a2` / `d4cae9e`） | 未推送；若推，另一侧 pull 会删掉本地实体文件 |
@@ -1139,7 +1160,7 @@ Chroma 打不开（§8.6）；要让 RAG 真工作必须**在普通终端起**�
 | 冒烟 | PASS=11 FAIL=0 |
 | 验收器 | 29 通过 / 3 警告 / 1 失败（唯一失败 L1 三端入口不一致）；**必须非沙箱跑** |
 | SQLite / PG | 73 用户（58 有邮箱）/ 32 用户（31 有邮箱）；名册 4 行 id 两侧逐行相等，L6 缺失 0 |
-| 代码 | zervi-rust 干净 = `origin/main`；鸿蒙主克隆 1 个未编译改动待 DevEco；`-thomas` 3 个 M 待收工 |
+| 代码 | zervi-rust 干净 = `origin/main`；鸿蒙主克隆 AiChatPage **已编译装机**（v3.8 收口，§9.12）；`-thomas` 3 个 M 待收工 |
 
 ### 9.6 `looma-zervi-dev`：一笔，已推送（v3.4）
 
@@ -1161,7 +1182,7 @@ Chroma 打不开（§8.6）；要让 RAG 真工作必须**在普通终端起**�
 | Chroma | `looma_knowledge=12`、`poetry_full=78,656`（只读+immutable 直查），终端实例日志 `ChromaDB init failed` **0 次** |
 | provider | `LLM_PROVIDER_ORDER=[deepseek, ollama]`，`openai` 未配置；境内基线 |
 | 未起 | `:8010` tatha（`/v1/mbti` 502）、`:3010` company-service（7 条 enterprise 502）、`:5433` pgvector（无消费方） |
-| 遗留代码项 | `OLLAMA_MODEL` 的 `.get` 陷阱（未改）；鸿蒙主克隆 `AiChatPage.ets` 未编译；`-thomas` 3 个 M 待收工 |
+| 遗留代码项 | `OLLAMA_MODEL` 的 `.get` 陷阱（未改）；~~鸿蒙主克隆 `AiChatPage.ets` 未编译~~ → v3.8 已收；`-thomas` 3 个 M 待收工 |
 
 ### 9.8 v3.5 小程序端核验快照（23:1x）
 
@@ -1218,7 +1239,7 @@ DeepSeek 欠费（回答质量）与沙箱启动（RAG 检索）。`/v1/mbti` �
 **一句话结论更新（v3.6）**：内容层降级清单**全部清零**——三端问答栏（HTTP/内容/检索）与
 `/v1/mbti` 都是真实 200，整条链上不再有任何「看起来通了但内容是降级态」的端点。
 本轮还剩的非阻断项只有两类：**环境**（`:3010` 未起；`5433` 无消费方不阻塞）与**工程债**
-（`OLLAMA_MODEL` 的 `.get` 陷阱、鸿蒙主克隆未编译、两棵小程序树与 iOS 的收工账）。
+（`OLLAMA_MODEL` 的 `.get` 陷阱、~~鸿蒙主克隆未编译~~ → v3.8 已收、两棵小程序树与 iOS 的收工账）。
 另外记住两条运维事实：tatha 用 `PYTHONPATH=src … python -m uvicorn` 起、**别用 `uv run`**；
 自动化侧后台起的实例（tatha 与 looma 一样）会随会话回收，长期在位请人工终端起。
 
@@ -1259,3 +1280,33 @@ v3.6 的栈与路由声称在 **iOS 树**上复验属实；这是继小程序（
 HID 点击也进不了远程 framebuffer，这三栏未能手点截图。已覆盖的是冷启动母舰、网关恢复链、
 与同源 `192.168.3.96:3333` 的 ask/mbti 控制读数——足以支撑 v3.6 对栈与路由的关键声称；
 底栏三栏的 UI 行为仍归 §六「必须人工」第 1 条（真机/模拟器手工点按）。
+
+### 9.12 v3.8 鸿蒙端核验快照（11-15 01:0x，Mate 60 RS 模拟器 hdc 127.0.0.1:5555，真实 App）
+
+至此第四棵树（鸿蒙主克隆）也有实证——§7.7/§7.8/§7.9/§8.4 的声称在**真实 App** 上端到端复现：
+
+| 复验项 | 声称 | 实测 |
+|---|---|---|
+| §7.8 日界 | 0–8 点 429 是预期 | ✅ App 内发未缓存问「量子计算基本原理」→ **429**，App 渲染「❌ 当日配额已用尽」+ 横幅「⚠️ 今日配额已用完」 |
+| §7.8 读数 | quota_records 无 11-15 行 | ✅ `…0001 ask = 30/30`（UTC 仍 11-14），设备侧 token 实测 `/v1/quota` 同读数 |
+| §7.7 被拒不消耗 | 429 不写库 | ✅ 两笔 429 后 quota 仍 30（非 31）、`llm_usage` 无 0001 新行（不烧 LLM） |
+| §7.9 TTL | 缓存 120 s 过期后重发也 429 | ✅ 缓存问（昨晚问过的）重发同样 429——与代码自洽 |
+| §8.4-4 契约 | App 429 分支 | ✅ `error=quota_exceeded` 的处理分支在 `AiChatPage` 新契约下渲染正常 |
+| §9.2 订正 | 「未编译」已过时 | ✅ HAP 23:03:06（versionCode 1000002）；23:04 真实回答+参考来源；本轮 429 分支 |
+| run.py | 29/3/1 无漂移 | ✅ exit 1，唯一 FAIL 仍 L1 入口不等；3 WARN 含 `/v1/mbti` 基线漂移（tatha 在位后正常） |
+
+**P1 隐私门缺陷——已修复并装机验证（v3.8 补记）**：
+- **缺陷**：隐私同意门冷启动读回失败——`PersistentStorage.persistProp` 盘上值已是 `true` 仍弹门，复现 3 次；
+- **修复**：弃用 persistProp，新建 `entry/src/main/ets/security/PrivacyStore.ets`（`@ohos.data.preferences`
+  直读直写 `looma_storage` 键 `px_privacy_agreed`，值统一字符串 `'true'/'false'`，读取异常按未同意处理＝安全默认）；
+  `EntryAbility.ets:39-41` 先 `loadAgreed` → `AppStorage.setOrCreate` → **再** `loadContent`；
+  `Index.ets:40` `onAgree` 加 `PrivacyStore.saveAgreed`；
+- **验证**：arkts_check 0 错 → build 成功 → 安装 → 同意后 force-stop 冷启动 ×2 不再弹门、盘上 `px_privacy_agreed=true`。
+- 小瑕疵（待修）：AI 回答的参考来源偶现「未知来源」。
+
+**build-profile 模板化的两笔提交账**：主克隆 `b2167a2` **已推** origin（`149f5ab..b2167a2`，实测 `origin/main == HEAD`）；
+`-deveco` 克隆的 `d4cae9e` 与 `b2167a2` **字节级等价**（`build-profile.json5.example` 补丁 md5 相同），
+且 `-deveco` 落后 origin 21 笔（直接推必 non-fast-forward 被拒）——**无需推**，正确收法是本地
+`stash 4 M → reset --hard origin/main → stash pop`（动它的工作区，有并行会话在用，**未擅自执行，待拍板**）。
+⚠️ **遗留**：旧版 `build-profile.json5` 含签名口令的提交**仍在远端仓库历史**里（`b2167a2` 只是从 HEAD 移除）；
+彻底清除需改写历史 + 强推，影响所有已克隆副本，须另行拍板。

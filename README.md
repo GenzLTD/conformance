@@ -190,3 +190,10 @@ v3.4 栈上按小程序契约 `{query, session_history}` 经 `:3333/v1/ask` 拿�
 加一个端：在 `manifest.json` 的 `ends` 加一项（root / origin 规则 / path_globs）。
 加一条契约断言：改 `layer4()` 或新增 layer 函数，并在 `main()` 里挂上。
 换机器/换网段：只改 `manifest.json` 的 `gateway` 与 `allowed_origins`。
+
+**鸿蒙端核验收口 + 缓存 TTL 口径（v3.8）**：鸿蒙主克隆 `AiChatPage` 已编译装机（HAP 23:03:06）并在真实 App
+上三轮运行时验证——此前 §9.2 的「未编译」已过时并订正。P1 隐私门冷启动读回失败已修
+（`PrivacyStore.ets`，preferences 直读直写替代 persistProp，冷启动 ×2 不再弹门）。
+⚠️ 新口径：**答案缓存 TTL 只有 120 秒**（`ask_routes.py:33`）——「缓存命中不烧配额」只在 120 s 内成立，
+跨小时验收不能指望缓存兜住。`b2167a2`（build-profile 模板化）已推鸿蒙主克隆 origin；
+⚠️ 含签名口令的旧 build-profile **仍在远端 git 历史里**，彻底清除需改写历史+强推（待拍板）。详见 `PLAN.md` §7.9 / §9.12。
