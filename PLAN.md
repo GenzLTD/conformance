@@ -1,0 +1,783 @@
+# 三端联调修订方案 v3.1（小程序端全链路通 + 身份面收口 + 三端问答查勘）
+
+> 2026-11-14 12:45–21:25 实测与执行记录。  
+> v2 提出方案；v2.1 记录身份迁移与 8 条 404 收敛；v2.2 补冒烟读侧的 3 步 401、纠正一处失实记录；  
+> v2.3 收窄「留 TODO」与「缺失 0」两处口径；v2.4 给 §2 的小程序行**标上克隆名**（两棵树改法不同）；  
+> v2.5 查清 `config.ts` 乱码进入点与两棵树的关系，收窄「干净文本在 -thomas」这句话；  
+> v2.6 按方案 A 落地修复（`cd5c4b5`）；v2.7 拆出 `cached-fetch.ts` 单独一笔（`3c44a2f`）、推送并订正用例数口径；  
+> v2.8 **收工**：丢弃工作区两行联调常量，树与 `origin/main` 零差异，守卫 4 通过；  
+> v2.9 **身份面收口 + 种子账号 500 已修**：SQLite 四个名册账号对齐到 `…0001~0004`（§6）、
+> 500 改 409；同时把验收器 L5 与小程序端从 `-thomas` 旧树指回主克隆——
+> 于是 31/2/0 的「假绿」变成 **29/3/1**，唯一失败 L1 是三端入口确实不一致（只收工了小程序）。
+> 本版还**更正了 §1 的旧结论**（「9 条文档永久不可见」已被推翻）。
+> v3.0 **小程序端联调实测通过**：开发者工具 → `-thomas` → `:3333` → `:5200`，
+> `401 → wechat 200 → profile 200` 序列复现一致，登录不建号（§7）；
+> 同时明确**两棵树不能混开**与「收工账要算两棵」。
+> v3.1 **三端问答栏查勘并处置**：`/v1/ask` 的四棵树契约是 **3:1**，网关原先特判给 Tatha
+> 是「为一棵树配的」，与另外三端相反；已取消特判、落回 looma `:5200`（§8.4）。
+> 另查清两件比「tatha 没起」更靠前的事：Tatha 三个 LLM key 全空（§8.2）、
+> looma 的 Chroma 首次 embedding 下载会把 ask 拖到 180s 超时（已并行拉取落地，§8.3）。
+> **但内容层仍是降级态**：DeepSeek 402 欠费 → Ollama 兜底；Chroma 在当前进程内打不开
+> → `sources=0` 无检索（§8.6）。同时 zervi-rust 两笔改动已提交并推送（§9）。
+
+## 0. 环境事实
+
+| 项      | 实测值                                                                                           |
+| ------ | --------------------------------------------------------------------------------------------- |
+| :5200  | `looma-backend` `71ddbcc`，`status=ok`，deepseek + ollama 均 configured                          |
+| 桩      | 已停；乱写路径返回真 `404 {"error":"not_found","message":"Endpoint … not found…"}`                      |
+| :3333  | `api-gateway`，重启后 **不带** `ZERVI_DEV_AUTH`，`/v1/auth/*` 全部 fallback 到 :5200                    |
+| :3333 `/v1/ask` | **v3.1 起走链尾 fallback → :5200**（原 `post(tatha::ask)` 已注释，§8.4）；`/v1/mbti` 仍显式转 :8010 |
+| :8010  | **无进程**（tatha 未起）。它只承载 `/v1/mbti` 与 `/v1/auth/verify`；`/v1/mbti` 现在 502                |
+| LLM    | `LLM_PROVIDER_ORDER=deepseek,ollama`；deepseek 返 **402 Payment Required**（欠费），实际由 `ollama/qwen2.5-coder:1.5b` 兜底 |
+| Chroma | `~/.cache/chroma/onnx_models/all-MiniLM-L6-v2/onnx/` 六件齐（83,178,821 B，sha256 `913d7300…6ec3`）；**进程内仍打不开**，见 §8.6 |
+| :5433  | 无进程；`pgvector` 在 looma 代码里仅 `config.py:101` 声明、**无调用点**，不阻塞                                   |
+| SQLite | `looma-zervi-dev/backend/data/looma.db`，**73 用户（58 有邮箱）**；四个名册账号 id 是 `…0001~0004`（v2.9 对齐，21:24 实测）  |
+| PG     | `genzltd` 库 **32 用户（31 有邮箱）**，名册 4 行；L6 按 `lower(email)` 集合对拍 **缺失 0**（21:24 实测）            |
+
+> 计数会随探针/冒烟注册**真实增长**，不是漂移：v2.1 的 64/49 → v2.6 的 69/27 → v2.9 的 **72/30** → v3.1 的 **73/32**
+> （14:46 探针、15:2x 冒烟、16:4x 409 与漂移探针各注册 1–2 个；21:2x 的验收夹具与冒烟再各 +1）。
+> `run.py` 的 L6 判据是邮箱子集，不受行数影响。
+> **v3.1 补一条口径**：`psql` 要连 `genzltd` 库（`zervi-rust/.env` 的 `DATABASE_URL`），连到 `looma` 库会得到
+> 43/28 这种完全不同的读数——v3.1 首次查数时我就连错了库，差 2 分钟差点把「PG 32」写成「43」。
+
+## 1. 身份面分裂（P0）— 已修复
+
+### 原症状
+
+```
+网关本地 dev auth 签 token（sub=PG uuid）→ looma 验签通过但查不到该用户
+/v1/quota        → 401 {"error":"unauthorized","message":"user not found"}
+/v1/game/profile → 200 但 id=None（且不带 user_id 回显）    ← 静默降级
+/v1/auth/profile → 200（网关自答，看起来一切正常）
+```
+
+### 修复步骤（已执行）
+
+1. `migrate_identity.py --apply`：19 个仅 PG 存在的账号按 **原 id、原 bcrypt hash** 插入 SQLite；  
+   4 个邮箱重叠跳过；id 冲突 0。备份：`looma.db.bak-pre-identity-merge-20261114130509`。  
+   因为 `id` 与 `sub` 一致、两边 `JWT_SECRET` 同源（sha `be120ac5ba08`），**旧 token 继续有效、旧密码继续可登录**。
+2. 停掉旧网关（PID 24992），以 `env -u ZERVI_DEV_AUTH ./target/debug/api-gateway` 重启；  
+   日志出现 `Routing to looma legacy backend: http://localhost:5200/v1/auth/login`。
+3. 验证：登录响应从 `token` 变为 looma 的 `access_token + user`；`/v1/quota` 200；`/v1/game/profile` 回显 `user_id` 与 `sub` 一致。
+
+> ⚠️ **不要用 `scripts/local-dev-up/up-mac.sh` 重启**：它在 `:110-112` 会 `kill_port 5200` 并拉起  
+> `legacy_stub_v2.py`，把真 looma 顶掉。只重启网关请用上面第 2 步的命令。
+
+**回滚**：恢复备份库 + 带 `ZERVI_DEV_AUTH=1` 重启网关。
+
+### 一处曾被我误判的细节
+
+looma 对「还没建画像」的用户**故意**返回 `id=None`，但会带回 `user_id=g.user_id`。  
+所以判据必须是 `user_id == sub`，不是 `id 非空`——否则会把正常空态当成身份分裂。
+
+### 「缺失 0」的口径与代价（v2.3 补记，**v2.9 已收口**）
+
+`run.py` L6 的判据是 **`lower(email)` 集合**：两边各取 `select lower(email) from users where email is not null`，
+再要求 `PG ⊆ SQLite`。所以「缺失 0」= **按邮箱不缺人，不是按 id 不缺行**——v2.1/v2.2 只写了结论没写口径。
+
+v2.3 当时按 id 对拍有 **4 条**不一致，是迁移「邮箱重叠就跳过、保留各侧原 id」的直接结果：
+
+| PG 种子 id                               | 邮箱                          | SQLite 旧 id（v2.9 前）                    | 现值（v2.9 后） |
+| -------------------------------------- | --------------------------- | -------------------------------------- | ---------- |
+| `00000000-0000-4000-8000-000000000001` | <beta_free@looma.test>      | `9b49eba6-0292-46b7-988a-5eab7fec7166` | `…0001`    |
+| `00000000-0000-4000-8000-000000000002` | <beta_supporter@looma.test> | `215b83b4-bcca-4716-9a38-fd895505ee94` | `…0002`    |
+| `00000000-0000-4000-8000-000000000003` | <beta_pro@looma.test>       | `0025d9af-daf1-44de-ab49-5308ae148e0e` | `…0003`    |
+| `00000000-0000-4000-8000-000000000004` | <beta_admin@looma.test>     | `c5623925-fa49-49cb-b0ff-e610b8a96be6` | `…0004`    |
+
+**这 4 条已在 v2.9 消除**（详见 §6）：SQLite 侧连同 145 个单元格一起对齐到名册 id，两侧 id 现在逐行相等；
+原先落在新 `sub` 之外的 **9 条 `documents`（承揽人 4 / 支持者 5）已重新可见**。
+
+> **v2.9 订正**：v2.3 写的「永久落在新 sub 之外」「收口只有改挂文档或读路径映射两条路」**已被推翻**。
+> 真正的根因不是文档归属，而是 **SQLite 侧 id 偏离名册**；方向应当是 SQLite → 名册 id（理由见 §6.3），
+> 改挂文档与 email→id 映射两条路都不再需要。这一处如果不改，读者会按旧结论去做错方向的数据操作。
+
+
+## 2. 8 条 404 的最终定性（全部收敛，但性质不同）
+
+| 路径                          | 定性                                          | 处理                                                                                                                                                                                                                                                                                    |
+| --------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/v1/users/profile`         | 声明指向不存在的路由                                  | 改指 `/v1/auth/profile`（两个鸿蒙克隆同步）                                                                                                                                                                                                                                                       |
+| `/v1/users/update`          | 后端无此能力                                      | 从路由表移除；**两个鸿蒙树的 `config.ts:36` 留了一行普通注释**回指本节（原文："待后端提供后再加回，见 conformance/PLAN.md 第 2 节"，**不带 TODO 字样**，`endpoints.ts` 里没有标记）；**功能仍缺**，需后端提供                                                                                                                                          |
+| `/v1/users/avatar`          | 同上                                          | 同上（同一行注释已覆盖 update/avatar 两者）                                                                                                                                                                                                                                                         |
+| `/v1/auth/logout`           | **真实调用**且必然 404（`HarmonyApiClient.ets:232`） | 客户端改为只清本地凭证（JWT 无状态），常量一并移除                                                                                                                                                                                                                                                           |
+| `/v1/ask/stream`            | 死常量，无调用方                                    | 移除并注释（后端无 SSE）                                                                                                                                                                                                                                                                        |
+| `/v1/ask/history`           | 死常量，无调用方                                    | 移除并注释                                                                                                                                                                                                                                                                                 |
+| `/v1/referral/profile-view` | **误判**：路径存在，404 是业务态（`分享码无效或已失效`）           | 验收器新增 `DOMAIN_404` 分类，不再计入缺口                                                                                                                                                                                                                                                          |
+| `/v1/dict/data`（小程序）        | **只在注释里**，从未实现；**两棵小程序克隆的改法不同**             | `planetx-miniprogram-thomas`（13:16，**8 增 5 删**）：`(userId: string) => apiClient.get('/v1/resume/list', { userId })`，另加一行说明 `dict/data` 从未实现；`planetx-miniprogram`（14:03，**6 增 6 删**）：``(resumeId: string) => apiClient.get(`/v1/resume/${resumeId}`)``。两处都是注释、无调用方；全仓已无 `dict/data` 调用 |
+
+> **v2.4 订正**：v2.1 的「已改为 `/v1/resume/list`」只对 `-thomas` 那棵成立（13:16 落盘）；主克隆 13:51 仍是  
+> `/v1/dict/data`，v2.2 才在那棵改成 detail 形态。v2.1–v2.3 **按单棵树叙述、没标克隆名**，是 15:35 那次复核「对不上」的根因——  
+> 两棵树各自的说法都对，文档缺的是主语。以后凡涉小程序行，必须带克隆名。
+>
+> **v2.9 补最终归宿**：主克隆两处已入库并推送 —— `config.ts` 走 `cd5c4b5`（44/44，含乱码修复）、
+> `cached-fetch.ts` 走 `3c44a2f`（6/6），`origin/main` = `3c44a2f`，工作区零差异（§5「收工」）。
+> `-thomas` 那两处**仍未提交**（它落后 14 笔、自带本地改动），只是历史对照物，不作为标准，也不直接 pull。
+
+**结论：8 条里没有一条是“后端该有却没有、且客户端在用”的实现缺口。**  
+6 条是「声明大于实现」的契约噪声（已收敛），1 条是真实调用但方式错误（已改客户端），1 条是判定口径错误（已修分类器）。
+
+真正的**产品功能待办**（不是联调阻断项）：
+
+- 用户资料修改、头像上传（`users/update`、`users/avatar`）；
+- 提问历史与流式输出（`ask/history`、`ask/stream`）；
+- `/v1/enterprise/*` 依赖 company-service `:3010` 启动（当前 7 条 502）。
+
+## 3. 冒烟 8/3 → 11/0：身份「单源」只切了写侧，读侧没切（v2.2 修复）
+
+### 症状
+
+`scripts/local-dev-up/smoke_check.sh` 打 `http://127.0.0.1:3333`：**8 通过 / 3 失败 / 退出码 1**。三条失败全是 401，  
+且用的是同一个刚拿到的 token：
+
+```
+GET /v1/resume/list            → 401
+GET /v1/resume/38              → 401
+GET /v1/resume/38/permission   → 401
+```
+
+### 真因（两个缺陷叠加，都不是 token 过期）
+
+1. **读侧没有投影行**：`shared/common/src/looma/auth.rs::load_user` 对 `source=="looma"` 只做  
+   `users::find_by_id(sub)`，查不到就 `Ok(None)` → `AuthMode::Required` 一律 401 `user not found`。  
+   新注册账号只落在 looma SQLite，PG 里没有行。老 19 个账号不犯病，是因为迁移时 id 两边一致、PG 有行。
+2. **写侧静默降级造出假成功**：`ingest` 走 `AuthMode::Optional`，解析不出用户就降级成 `guest-xxxx`，  
+   简历写进游客名下并回 200 —— 紧接着 list 就 401。冒烟第 7 步「简历入库 resume_id=38」**是假成功**，  
+   那份文档的 owner 是 `guest-*`，不是登录用户（PG 现有 6 条此类孤儿）。
+
+### 修复（zervi-rust，v3.1 已提交 `00db80d` 并推送）
+
+1. `shared/common/src/looma/auth.rs`：looma 分支加 **JIT 投影建档** —— `id = sub`、  
+   `email_hash = sha256(trim+lower)`、`supabase_uid = NULL`、`tier=free/role=user`；  
+   仍遵守 `Provision::NoAutoCreate`（写钱路径拒绝隐式建档，不碰 P0-1 孤儿红线：这里的 id 就是权威主键，  
+   不是猜出来的对应关系）；插入冲突时重读一次，避免并发首屏随机 401/500。
+2. `resume-service/src/routes.rs`：新增 `gate_write()`，`parse/upload/ingest/improve` 四路  
+   **带 token 却解析不出用户 → 401**，不再降级 guest；不带 Authorization 的游客照旧放行。
+3. `shared/common/Cargo.toml`：加 `sha2` / `hex`，与 `api-gateway::local_auth::email_hash` 同口径。
+
+### 验证
+
+```
+smoke_check.sh                 → PASS=11 FAIL=0，exit 0
+新账号探针                      → register 201 → list 200 → ingest 200(id=39) → detail 200 → permission 200
+伪造 token → ingest            → 401 {"error":"unauthorized","message":"token 无法解析为用户，拒绝以 guest 身份写入"}
+PG 投影行                       → id==sub、tier=free、supabase_uid IS NULL、email_hash == sha256(lower(trim(email)))
+```
+
+## 4. 验收结果（可重复）
+
+**v3.1 当前读数（21:21 非沙箱实测，与 v2.9 完全一致）**
+
+```
+python3 run.py                     →  29 通过 / 3 警告 / 0 本地不可验证 / 0 跳过 / 1 失败，退出码 1
+                                      唯一失败 = L1「三端入口两两相等」（见 §6.7，是事实不是回归）
+                                      3 条警告 = 2 条 enterprise 下游未起 + 1 条基线漂移（仅 /v1/mbti）
+bash .../smoke_check.sh            →  PASS=11 FAIL=0，退出码 0
+```
+
+> **必读：同一脚本在沙箱里跑会得到假的 5 条 FAIL**。21:19 那次跑出「21 通过 / 1 警告 / 5 失败」，
+> L0 `gateway /health` 与 L4 四项全 403——不是服务坏了，是沙箱把 `192.168.3.96:3333` 当外部网络拦截了
+> （stderr 明写 `Sandbox Intercept Info: 192.168.3.96:3333`）。21:21 用非沙箱重跑，同一份代码 29/1。
+> 同理，任何打 LAN IP 的探测都必须绕开沙箱，否则会把「被拦截」读成「服务 403」。
+
+**v2.9 历史读数（17:05 实测）**
+
+```
+python3 run.py                     →  29 通过 / 3 警告 / 1 失败，退出码 1
+                                      唯一失败 = L1「三端入口两两相等」（见 §6.7，是事实不是回归）
+                                      3 条警告 = 2 条 enterprise 下游未起 + 1 条基线漂移
+bash .../smoke_check.sh            →  PASS=11 FAIL=0，退出码 0
+```
+
+**v2.2–v2.8 的历史读数**（当时 L5 与端扫描都指向 `-thomas` 旧树，所以是 31/2/0、exit 0）：
+
+```
+python3 run.py                     →  PASS，31 通过 / 2 警告 / 0 失败，退出码 0
+```
+
+> 两组数字的差不是回归：v2.9 把 `manifest.json` 的 `miniprogram_guard.repo` 与 `ends[miniprogram].root`
+> 从 `-thomas` 改回主克隆，于是 L5 按收工态判 PASS、而 L1 开始如实报「三端不一致」。
+> 换句话说 **31/2/0 是「扫错树」扫出来的绿**，29/3/1 才是当前真值。
+
+3 条警告的构成（v2.9 更正：**不是「都为 502」**）：
+
+| 警告 | 来源 | 性质 |
+|---|---|---|
+| `L2 harmony 调用面` | `/v1/enterprise/*` 7 条 `DOWNSTREAM_DOWN`（`:3010` 未起） | 环境项，非代码 |
+| `L2 harmony-deveco 调用面` | 同上（两台克隆各报一次） | 环境项，非代码 |
+| `L2 基线漂移` | `/v1/mbti: None→METHOD_ONLY`（GET 返 405，路由从不存在变为仅 POST） | **需人工确认是否预期**，与本轮改动无关 |
+
+L6 的 `PG ⊆ SQLite` 在 v2.9 后仍是 **缺失 0**（PG 30 / SQLite 57 有邮箱，口径见第 1 节末），
+说明名册 id 对齐与 409 改动都没有破坏身份面。
+
+**三个会让数字变动的正常情况**（别当回归）：
+
+- `psql` / `sqlite3` 不在 PATH（未挂 ServBay）时，L6 的两库对拍直接 **SKIP**，总数少 2（v2.9 是 29→27），其余结果不变；
+- 每次冒烟/探针注册都会真实加一个账号（SQLite +1、PG 经 JIT +1），所以 14:46 探针、15:2x 冒烟、16:4x 的 409 与漂移探针之后，
+  计数按 69/27 → **72/30** 增长，是新增不是漂移；
+- PG `users` 里 `supabase_uid IS NULL` 的是 **全部 30 行**，不能拿它当「JIT 投影行」的判据（v2.2 曾用它数出 4 行是巧合）。
+
+新增/修正（v2.1）：
+
+1. **L6 身份面**：token 归属、token→`/v1/quota`、token→画像 `user_id`、PG⊆SQLite、仅 PG 账号清单；
+2. **`DOMAIN_404` 分类**：区分「路由不存在」与「资源/分享码不存在」，消灭业务 404 误报；
+3. **参数化路径**：前缀 404 时补探 `前缀/probe-id`，非路由 404 记为 `PARAM_PATH`；
+4. L2 备注不再截断；L0 增加 `looma-backend` 身份校验与 `:5433` 参考项。
+
+新增/修正（v2.2）：
+
+1. `load_user` looma 分支 JIT 投影建档（含并发冲突重读与 `NoAutoCreate` 分支）；
+2. `gate_write()` 堵住"带 token 解析失败 → 静默 guest 写入"的假成功口子（resume 四条写路径）；
+3. 小程序 `cached-fetch.ts` 注释示例真正改为简历详情路径（原 `/v1/dict/data` 已不存在）。
+
+新增/修正（v2.3，只改记录、不动代码）：
+
+1. 「留 TODO」→ 实际是 `config.ts:36` 的普通注释回指本节，`endpoints.ts` 无标记，文中已改正；
+2. 「缺失 0」补上 **email 口径** 与按 id 的 4 条种子行错位，及其 9 条旧文档不可见的代价
+   （**当时的结论已被 v2.9 推翻并收口**，见第 1 节末的 v2.9 订正）。
+
+新增/修正（v2.4，只改记录、不动代码）：
+
+1. §2 的小程序行**拆成两棵克隆分别记载**（各带 numstat），并点明 v2.1–v2.3 缺主语才是复核对不上的原因；
+2. 复核结论保留：功能层无 bug，`config.test.ts` 的失败是守卫测试的设计行为（拦截本机源提交），  
+   收工把 `USE_LOCAL_GATEWAY` 改回 `false` 即自动转绿——**v2.8 已实测：4 passed / 4 total**。
+
+新增/修正（v2.9，**本轮主线：身份面收口 + 种子账号 500 已修**）：
+
+1. **种子账号 500（§6）**：4 个名册账号 `/v1/resume/list` 4/4 500 → 改为 **4/4 200**；
+   根因是 SQLite 侧 id 为 uuid4（`seed_beta_users()` 用 `uuid.uuid4()`，文档要求的手工改 id 未补做），
+   不是文档归属问题；
+2. **数据侧**：`align_roster_ids.py` 把 SQLite 4 行连同 **24 个「表.列」/ 145 个单元格**对齐到名册 id，
+   先备份、单事务、**对拍 0 丢失**；PG 与 MySQL **一行未动**；
+3. **代码侧**：`auth.rs` 的 email 唯一冲突从 **500** 改为 **409 `identity_conflict`**，
+   不再把身份漂移伪装成服务故障；
+4. **验收器**：`manifest.json` 的 L5 与小程序端从 `-thomas` 旧树改回主克隆 —— 这是 31/2/0「假绿」的成因，
+   改对后 L1 如实 FAIL（三端入口确实不一致）。
+
+
+## 5. 仍未自动化的部分与遗留（需人工）
+
+- iOS 冷启动恢复链（旧 token → 401 → 清钥串 → 重登录）：服务端契约由 L4/L6 覆盖，客户端分支需 XCUITest 或手点；
+- 鸿蒙 DevEco 编译与签名；
+- 真机能否连通 LAN（取决于同网段与防火墙）；
+- 微信主体资质核验。
+
+**已拍板并执行（v2.9，原「待拍板」项）**
+
+- 4 个种子账号在 PG（`…0001~0004`）与 SQLite 各有一套 id。v2.3 记的「按邮箱改挂 9 条 documents / 读路径映射」
+  两条路**都不是最优**：真正的根因是 SQLite 侧 id 偏离名册，收口方向应当是 **SQLite → 名册 id**。
+  已执行，见 §6。用户 2026-11-14 拍板选 A（改 SQLite）并要求把 500 改成明确冲突（已改为 409）。
+
+**新发现（v2.4 提出，v2.5 取证，v2.6 已修）**
+
+- **`planetx-miniprogram` 的 `utils/config.ts` 乱码是提交进 HEAD 的**（GBK 当 UTF-8 写回）：  
+  `LOCAL_ROSTER` 的 `label` 成了 `'鎵挎徑浜?路 鈥?001'`、注释整段不可读；功能常量  
+  （`USE_LOCAL_GATEWAY=true`、`LOCAL_GATEWAY_ORIGIN=http://192.168.3.96:3333`）本身是对的，所以运行时看不出异常。
+  这两个常量是**当时的联调态**，v2.8 收工已回 `false` / `127.0.0.1:3333`，与 `origin/main` 一致。  
+  v2.4 写的「干净文本在 `-thomas` 那棵，可直接对照恢复」**只对公共头部成立**，roster 段那边没有对照物；  
+  取证结果与可用的三个恢复来源见下节。
+- `-thomas` 的 `project.config.json` 有 `packOptions` 两键顺序对调的 M（JSON 语义等价，疑似工具重排），提交前丢弃。
+- 两棵克隆的 `cached-fetch.ts` 注释形态不同（`resume/list + userId` vs `resume/:id`），都无调用方、不影响行为。
+  **v2.6 已定：不统一**——主克隆的 `resume/:id` 是对的，`-thomas` 那版是落后 12 笔的旧写法，不拉回来当标准；
+  但**任何涉及该文件的改动都必须写明改的是哪棵克隆**（这条是 15:35 那次「对不上」的唯一根因）。
+
+### `config.ts` 乱码取证（v2.5，只读，未改文件）
+
+**1. 两棵树的关系：不是并列的两份，而是同一条历史的两个位置**
+
+| 项                              | `planetx-miniprogram`（主克隆）           | `planetx-miniprogram-thomas`                   |
+| ------------------------------ | ------------------------------------ | ---------------------------------------------- |
+| 远端                             | `GenzLTD/planetx-miniprogram`（HTTPS） | 同一 URL（SSH 别名 `github.com-szpeter2026`）        |
+| `main` tip                     | `bb5172b`（79 笔）                      | `341b457`（67 笔）                                |
+| 祖先关系                           | —                                    | **`341b457` 是 `bb5172b` 的祖先，落后 12 笔，独有提交 0 笔** |
+| `~/THOMAS/planetx-miniprogram` | —                                    | 软链指向它（已 `readlink` 确认）                         |
+
+⇒ **「以哪棵为准」不是选择题**：主克隆就是同一个仓的当前 `main`，`-thomas` 是落后 12 笔的旧树。  
+上一轮「验的是另一棵树」的根源在此，不在文档。
+
+**2. 乱码进入点：历史里不存在「干净且带 roster」的版本**
+
+该文件在历史里共 7 笔。逐笔按其内容统计 mojibake 特征字符：
+
+| commit    | 日期          | 行数      | mojibake 字符 | 有 `LOCAL_ROSTER` |
+| --------- | ----------- | ------- | ----------- | ---------------- |
+| `c065553` | 10-27       | 20      | 0           | 否                |
+| `2275015` | 10-29       | 21      | 0           | 否                |
+| `d7eee28` | 10-30       | 39      | 0           | 否                |
+| `7e0aef6` | 11-01       | 45      | 0           | 否                |
+| `44895c3` | 11-05       | 53      | 0           | 否                |
+| `dcac1bd` | 11-05       | 54      | **0**       | 否                |
+| `2c4e7f0` | 11-12 20:34 | **129** | **167**     | **是**            |
+
+⇒ 乱码与 `LOCAL_ROSTER` **在同一笔 `2c4e7f0`（feat(miniprogram): log in with roster email…）里同时诞生**。  
+此前干净，但没有 roster；此后有 roster，但没有干净版本。**「找最后一个干净版本恢复」这条路不存在。**
+
+**3. 反向解码不可行（有数字，不再是判断）**
+
+- `encode('gb18030')` 能过（5376 字节）——乱码里大量 PUA 字符（`\ue219`、`\ue63b`）是 GB18030 用户自定义区的特征；
+- 但 `decode('utf-8')` 得 **149 个 U+FFFD**；
+- 另有 **43 处字面 `?`**（0x3F，不是 U+FFFD）——这些位置字节已被替换，不可逆。
+
+⇒ 反向解码只能恢复一部分，剩下的是错的字，比乱码更危险（看起来像正常中文）。**不采用。**
+
+**4. 可用的三个恢复来源（都有原文，无一处靠猜）**
+
+| 段                   | 主克隆行      | 来源                                                               | 覆盖度                                     |
+| ------------------- | --------- | ---------------------------------------------------------------- | --------------------------------------- |
+| 文档头「唯一对外源」          | L1–L10    | `-thomas` L1–L10，逐字                                              | 完整                                      |
+| local-dual-origin 块 | L12–L30   | `-thomas` L12–L27                                                | 大部分；L26–L29 是主克隆后加的 roster 登录取向，需按身份表重写 |
+| 常量注释                | L31–L38   | `-thomas` L28–L31                                                | 表述偏旧（缺 `TEST-IDENTITY.md` 引用），需重写       |
+| **roster 段**        | L40–L97   | **`zervi-rust/scripts/local-dev-up/TEST-IDENTITY.md`**（干净 UTF-8） | 四个 `label` 可精确重建；散文注释按该表 §「谁持有账本」「名册」重写 |
+| 尾部                  | L106–L114 | `-thomas` L33 仅一句 `PRODUCTION_ORIGIN`                            | `localSaasOrigin(:5174)` 是主克隆独有，需新写     |
+
+
+身份表是权威源这件事写在 `config.ts` 自己的注释里（「与 scripts/local-dev-up/TEST-IDENTITY.md 同一张表」），
+乱码单字也能逐一对上：`鎵挎徑浜`=承揽人、`鏀寔鑰`=支持者、`鍙戝寘浼佷笟`=发包企业、`杩愯惀`=运营。
+
+**5. 一条硬约束：禁止整文件覆盖**
+
+`-thomas` 没有 `localSaasOrigin()`（它写 `SAAS_BASE = API_ORIGIN`），主克隆的 `SAAS_BASE` 走 `:5174`。
+整文件拿过去会**静默改掉 SaaS 页地址**，比乱码更严重。只能逐段替换。
+
+**已拍板并执行（v2.6 方案 A，v2.7 已推送）**
+- Jason 选 **A**：注释与四个 `label` 按 `TEST-IDENTITY.md` 逐段改；**B 不做**（`cached-fetch.ts` 的差异只是注释示例、无调用方，
+  且主克隆的 `/v1/resume/${resumeId}` 是对的、`-thomas` 的 `/v1/resume/list` 是落后 12 笔的旧写法，不拉回来当标准）。
+- **提交 `cd5c4b5`**（`docs(miniprogram): 修复 config.ts 的 GBK 乱码注释与四个名册 label`）：1 file / **44 增 44 删**，
+  行数仍 129、**代码行零改动**；标签复原为 `承揽人 · …001` / `支持者 · …002` / `发包企业 · …003` / `运营 · …004`。
+- **提交 `3c44a2f`**（`docs(miniprogram): cached-fetch 示例改用简历详情端点`）：1 file / **6 增 6 删**，纯注释。
+  这一笔**与联调开关无关**，单独提交的目的就是不让它和两行常量混在同一堆未暂存改动里——否则一次 `git add` 会把局域网地址带进仓库。
+- **两笔严格拆开**：`USE_LOCAL_GATEWAY = true` 与 `LOCAL_GATEWAY_ORIGIN = 'http://192.168.3.96:3333'` **未暂存**，
+  留在工作区（`git diff` 对 HEAD 正好 2 增 2 删）；收工时按 v2.8 直接丢弃，未另起提交。
+  做法：把「HEAD 常量值 + 干净注释」写成 blob 走 `git update-index --cacheinfo`，工作区保留联调值，两笔互不牵连。
+- **被提交的那一版本身是绿的**：把 index 版本临时落到工作区跑守卫，`4 passed / 4 total`；还原后工作区仍是联调值。
+- **用例数与失败口径（v2.7 订正）**：主克隆 `config.test.ts` 是 **4 个用例**（`-thomas` 只有 3 个，但那是另一棵树，不用来读数）。
+  联调态 **3 失败 / 1 通过**，三条失败**全部由 `USE_LOCAL_GATEWAY=true`（及随之生效的本机源）触发**，属守卫设计行为，改回 `false` 即全绿。
+  v2.6 曾把先前记录的「2 失败 / 1 通过」推断成 `-thomas` 的读数——**这个推断不成立，已删除**；两棵树的用例数不同不能用来解释失败数差异。
+- 全文件校验：PUA 行 **0**、无残留乱码行；`tsc` 语法错误 **0**。
+- **已推送**：`bb5172b..3c44a2f main -> main`；`git ls-remote origin refs/heads/main` 复核 tip = `3c44a2f`，与本地 HEAD 一致。
+  仓库内 `config.ts` 的常量是 `false` / `http://127.0.0.1:3333`，可上 `origin/main`；工作区仍是联调值。
+
+**收工（v2.8，不新增提交）**
+- 工作区那两行联调常量**直接丢弃**（`git checkout -- packages/miniprogram/utils/config.ts`），不另起提交。
+  丢弃前先核对过 `git diff` 全文：只有 `USE_LOCAL_GATEWAY true` 与 `LOCAL_GATEWAY_ORIGIN 'http://192.168.3.96:3333'` 两行，
+  暂存区为空、无未跟踪文件，因此丢弃不会带走任何其他改动。
+- 丢弃后 `git status` 空、`git diff origin/main` **零差异**，树 = `3c44a2f`。
+- 两条常量回到 HEAD 值：`USE_LOCAL_GATEWAY = false`、`LOCAL_GATEWAY_ORIGIN = 'http://127.0.0.1:3333'`。
+  **`LOCAL_GATEWAY_ORIGIN` 不改写成 `https://api.genz.ltd`**——生产源由 `PRODUCTION_ORIGIN`（`config.ts:107`）承担，
+  `API_ORIGIN = USE_LOCAL_GATEWAY ? LOCAL_GATEWAY_ORIGIN : PRODUCTION_ORIGIN`（`:115-117`），开关为 `false` 时自动走生产源。
+- 守卫复跑：**4 passed / 4 total**，与「改回 false 即全绿」的预期一致。
+
+**三端收工态（v3.0 更新，四棵树里三棵待收工）**
+
+| 端 / 树 | 入口现状 | 工作区 |
+|---|---|---|
+| 小程序 主克隆 `planetx-miniprogram` | 已回生产（开关 `false`，`LOCAL_GATEWAY_ORIGIN` 仍是 `127.0.0.1:3333`，**未**改成 `api.genz.ltd`） | **干净**，= `origin/main` `3c44a2f` |
+| 小程序 `planetx-miniprogram-thomas` | **联调跑在这里**：开关 `true` + `http://192.168.3.96:3333` | **3 个 M**：`config.ts` 4/3、`cached-fetch.ts` 8/5、`project.config.json` 4/4 |
+| 鸿蒙 `PlanetX-harmony` / `-deveco` | 仍指 `http://192.168.3.96:3333`（`config.ts:13`） | 各 4 个 M，未提交 |
+| iOS `zervi-ios` | `Config.xcconfig:13` 仍是 `http:/$()/192.168.3.96:3333` | 未改动 |
+
+鸿蒙与 iOS 两端**本轮未收工**，等明确指令再改；改鸿蒙时记得 `config.ts` 与 `HarmonyNetworkAdapter.ets` 两处都要动。
+**`-thomas` 也在未收工清单里**——它是现在唯一还连着 LAN 的联调机，所以「小程序已收工」这句话只对主克隆成立（§7.5）。
+
+> v2.9 补：验收器 L5 指回主克隆后，L1「三端入口两两相等」**如实 FAIL**，原因就是上表这处不一致
+> （小程序 `https://api.genz.ltd` vs 两鸿蒙与 iOS 的 `http://192.168.3.96:3333`）。
+> 把这两端也回生产源，这条会自然转绿；在此之前 FAIL 是正确读数，不要当回归。
+
+**遗留（v3.1 更新）**
+
+1. **三端入口仍不一致** —— 这就是 L1 唯一失败的来源。小程序主克隆已回生产源，iOS `zervi-ios/Config.xcconfig:13`
+   与两个鸿蒙克隆 `config.ts:13` 仍指 `http://192.168.3.96:3333`。把这两端改回生产并重编，L1 即转绿；
+   **不要再往反方向「把小程序主克隆切回 LAN」**——那一端已经推送入库，工作区干净；联调用 `-thomas`（§7.5）。
+2. PG `documents` 有 **6 条** `metadata.user_id like 'guest-%'` 的孤儿简历（历次失败冒烟的产物），未清；
+   这批与名册 id 无关（名册 id 上的 9 条已在 v2.9 恢复可见），清不清都不影响任何账号。
+3. ~~zervi-rust **5 个未提交文件**~~ → **v3.1 已清**：拆成 `00db80d`（身份面：auth.rs/routes.rs/Cargo/main.rs 的
+   `/v1/auth/profile`）与 `509aab9`（网关 `/v1/ask` 改判）两笔，推送后 `origin/main = 509aab9`，工作区零差异（§9）；
+4. 两个鸿蒙克隆各 4 个 M、`build-profile.json5` 模板化两笔本地提交，仍未推送；
+5. **`planetx-miniprogram-thomas` 有 3 个 M 未收工**（`config.ts` 4/3 含开关与 LAN 源、`cached-fetch.ts` 8/5、
+   `project.config.json` 4/4 键序重排）。它是当前唯一连着 LAN 的联调树，收工要单独算一笔（§7.5）；
+6. `planetx-miniprogram-thomas` 落后主克隆 **14 笔**且自带本地改动，**不要直接 pull**；
+7. `:3010` company-service 未启动 → `/v1/enterprise/*` 7 条 502，属环境项，非代码；
+8. looma 的 dev 态微信登录行为**取决于启动时导入了哪份 env**（`UNIFIED_SEED_OPENID` 只在仓库根 `.env`），
+   详见 §7.3——换启动方式后要重新确认「登录不建号」是否仍成立。**v3.1 重启后已复验：仍不建号（73→73，delta=0）**；
+9. **`/v1/mbti` 仍 502**（tatha `:8010` 未起）。这条与 `/v1/ask` 是两码事：mbti 只有 tatha 有，且不需要任何 LLM key，
+   起 tatha 就能救；但 `TATHA_BASE_URL` 同时管两条，改的时候别再让 ask 走回去（§8.7）；
+10. **DeepSeek 402 欠费**：`/v1/ask` 现在由 `ollama/qwen2.5-coder:1.5b` 兜底。HTTP 通不等于模型对——这是
+    「合规的降级」但**不是可交付的回答质量**，要么充值，要么把 `LLM_MODEL` 换成更大的本地 chat 模型（§8.6）；
+11. **Chroma 索引打不开**：`looma_knowledge` 与诗词两个 collection 都初始化失败，导致 `sources=0`、诗词只返兜底文案。
+    实测同一路径用**前台非沙箱**解释器可以正常打开（`collections: ['looma_knowledge']`），所以是**启动环境的文件锁**
+    问题，不是库损坏（§8.6）。要让 RAG 真工作，looma 必须从普通终端起，不要从我这里的后台沙箱起；
+12. **`conformance/` 不是 git 仓库**：本文件（PLAN.md）与 `run.py`/`manifest.json`/`align_roster_ids.py` 都在
+    `~/Desktop/declare/conformance/`，父目录没有 `.git`，**无处可推**。要么单独建仓，要么并入 `zervi-rust/docs/`，
+    需要拍板（§9.3）。
+
+## 6. 种子账号 resume 面 500 与名册 id 对齐（v2.9 已执行）
+
+### 6.1 症状
+
+四个名册账号（`beta_free/beta_supporter/beta_pro/beta_admin@looma.test`）登录正常，
+`/v1/auth/profile`、`/v1/quota`、`/v1/game/profile`、`/v1/jobs/list` 全 200，
+但 `/v1/resume/list` **4/4 全 500**：
+
+```
+{"error":"server_error","message":"identity: looma 账号 JIT 建档失败：
+ Query Error: error returned from database: duplicate key value violates
+ unique constraint \"users_email_key\""}
+```
+
+### 6.2 根因分两层，第二层比 500 更靠前
+
+**表层（JIT 只防了一种冲突）**：`shared/common/src/looma/auth.rs` 的 JIT 建档在 insert 失败后
+只按 `id` 重读一次（防「同 sub 并发双插」），没有处理「**同邮箱、异 id**」——
+`users.email` 是唯一键，撞上就一路落到 500，把数据问题伪装成服务故障。
+
+**深层（`sub` 本身就不是名册 id）**：四个账号登录返回的 `sub` 全是 SQLite 的 uuid4，
+与 `TEST-IDENTITY.md` 第 41 行「主体编号写死，`principal_sub` 必须等于这个 id」、
+第 109 行「返回的 `user.id` 必须是 `…0001`」直接冲突：
+
+| 邮箱 | 登录返回 sub（改前） | 名册 id |
+|---|---|---|
+| beta_free | `9b49eba6-0292-46b7-988a-5eab7fec7166` | `…0001` |
+| beta_supporter | `215b83b4-bcca-4716-9a38-fd895505ee94` | `…0002` |
+| beta_pro | `0025d9af-daf1-44de-ab49-5308ae148e0e` | `…0003` |
+| beta_admin | `c5623925-fa49-49cb-b0ff-e610b8a96be6` | `…0004` |
+
+来源：`backend/src/db/manager.py:3016` 的 `seed_beta_users()` 用 `uuid.uuid4()` 播种，
+文档 §2 的「种完必须手工改 id；每次重建都要重做」这一步没补做。
+今天 13:02 身份合并**之前**的备份里就已经是 uuid4，所以不是本轮弄坏的；
+JIT 只是把这份潜伏漂移变成了可见的 500（在此之前同样账号是被 401 挡住，同样不通）。
+
+### 6.3 为什么方向是「改 SQLite」而不是「改 PG」
+
+PG 的名册行不是孤岛：`enterprise_users` 2 行、`documents` 9 条挂在 `…0001~0004` 上；
+FlexJob `adirp_auth` 两个账号 id 也是 `…0001`/`…0003`；分享码绑在 `…0001`；
+四台客户端按名册 id 核对登录结果。反方向改 PG 会同时破坏这四处契约，
+且让那 9 条旧文档彻底失去归属。
+
+### 6.4 执行（`conformance/align_roster_ids.py`，默认 dry-run）
+
+- 扫描 55 张表 / 501 个列，命中 **24 个「表.列」共 145 个单元格**：
+  外键子表（`timeline_events.user_id` 25、`consents` 10、`quota_records` 7、`trust_memories` 7、
+  `mission_completions` 3、其余各 1–2）、非外键遥测（`product_events` 23、`query_logs` 15、`llm_usage` 9、
+  `micro_feedback` 1、`audit_logs.actor` 11）、间接存放（`documents.file_path`/`metadata` 各 3、
+  `timeline_events.source_ref` 6、`trust_memories.session_id` 7、`product_events.properties_json` 1）。
+- 备份：`backend/data/looma.db.bak-pre-roster-align-20261114164654`（181 MB，`integrity_check ok`，users=71）。
+- 单事务（`BEGIN IMMEDIATE` + `PRAGMA foreign_keys=OFF`）写完，`users.id` 最后改。
+- **对拍 PASS**：23 个列的时间前后计数逐一相等、全库旧 id 残留 **0**、`integrity_check ok`、用户数 71 未变。
+
+### 6.5 代码：500 → 409（`auth.rs`）
+
+email 唯一冲突且按 id 找不到行时，再按 email 查一次；命中说明是「同邮箱异 id」的身份漂移，
+返回 **409 `identity_conflict`**（消息里带 sub 与 PG 侧 id，并指回本文件的身份表），不再 500。
+
+实测（造一次可控漂移再清掉）：
+```
+register=201 → 伪造影射行 → /v1/resume/list = 409 {"error":"identity_conflict", ...}
+删除漂移行 → /v1/resume/list = 200
+```
+
+### 6.6 结果
+
+| 项 | 改前 | 改后 |
+|---|---|---|
+| 四个种子账号 `sub` | uuid4 | **名册 `…0001~0004`** |
+| `/v1/resume/list` | 4/4 500 | **4/4 200** |
+| PG 名册 id 上的旧文档 | 不可见 | **可见**：承揽人 4 条、支持者 5 条（合计 9） |
+| 冒烟 | 11/0 | 11/0（exit 0） |
+
+**副作用（需知会四台客户端）**：`sub` 变了，旧 token 全部失效，四个账号必须重新登录一次。
+
+### 6.7 同时修掉的两个验收器缺陷
+
+1. **L5 指错树**：`manifest.json` 的 `miniprogram_guard.repo` 与 `ends[miniprogram].root` 原先都指
+   `planetx-miniprogram-thomas`（落后 14 笔的旧树，开关仍是 `true`），所以一直报「联调态应红」。
+   已改为主克隆 `planetx-miniprogram`，L5 现在按收工态判定 **PASS（exit=0，4 通过）**。
+2. **L1 从此如实报错**：指向主克隆后，「三端入口两两相等」**FAIL**——
+   小程序已回生产源 `https://api.genz.ltd`，iOS 与鸿蒙仍指 `http://192.168.3.96:3333`。
+   这不是脚本回归，是**三端确实不一致**：只收工了一端。要么把 iOS/鸿蒙也收工，要么把小程序切回联调，
+   两者都不做时这条 FAIL 是对的。
+
+当前验收器：**29 通过 / 3 警告 / 1 失败（唯一失败为上面的 L1 三端不一致）**。
+另有一条 L2 漂移 `/v1/mbti: None→METHOD_ONLY`（GET 返 405），属「路由从不存在到存在但仅 POST」，与本轮改动无关。
+
+### 6.8 一个要记下的操作事故
+
+排查时用 `sqlite3` 读 09-22 的旧备份 `looma.db.bak-pre-driver-multitenant-20260922172824`，
+该文件带着 Sep 22 的 hot journal，SQLite 依规回滚，把那 27 MB 文件**截成了 0 字节**。
+同批的 `…172841` 未受影响（`quick_check ok`，42 users），历史快照仍有可用副本。
+教训：**读旧 SQLite 备份必须用 `-readonly` + `file:...?immutable=1`，或者先复制一份再打开**；
+直接 `sqlite3 <bak>` 会因为它自带 journal/wal 而触发回滚写。
+
+### 6.9 v2.9 结束时的事实快照（17:05）
+
+| 项 | 值 |
+|---|---|
+| 服务 | `:3333` api-gateway（PID 3743，**不带** `ZERVI_DEV_AUTH`）、`:5200` looma（Python，两进程共用）、`:3003` resume-service（PID 32753）、`:3004` job-service（PID 32768） |
+| 未起 | `:3010` company-service（`/v1/enterprise/*` 7 条 502）；`:5433` pgvector（无消费方，不阻塞） |
+| SQLite | 72 用户 / 57 有邮箱；名册 4 行 id = `…0001~0004` |
+| PG | 30 用户 / 30 有邮箱；名册 4 行与 SQLite **逐行同 id**；`PG ⊆ SQLite` 缺失 **0** |
+| 文档归属 | 名册 id 上 9 条可见（`…0001` 4 条 + `…0002` 5 条）；`enterprise_users` 2 行仍挂名册 id |
+| 孤儿 | `documents` 6 条 `guest-%`（未清，见 §5 遗留 2） |
+| 冒烟 | 11/0，exit 0 |
+| 验收器 | 29 通过 / 3 警告 / 1 失败（L1 三端不一致） |
+| 代码 | zervi-rust 5 个未提交文件；`identity_conflict` 在 `auth.rs:285` |
+| 已上线二进制 | `resume-service` / `job-service` 已用含 409 与 `gate_write()` 的新构建重启；网关未动（不含本轮改动） |
+
+**一句话结论**：身份面在「服务端」已收口（两侧 id 一致、缺失 0、种子账号全绿），
+剩下的唯一 FAIL 是**客户端入口还差 iOS 与两台鸿蒙**，属配置收工，不是代码缺陷。
+
+> v3.0 追加：小程序端已在 `-thomas` 树上跑通全链路（`401 → wechat 200 → profile 200`，登录不建号），
+> 快照见 §7；主克隆保持收工态（`origin/main 3c44a2f`，工作区零差异）。
+
+## 7. 小程序端联调验证：401 → 200 全链路（v3.0）
+
+### 7.1 用户侧证据（微信开发者工具 → `-thomas` 树，16:37 CST）
+
+looma 访问日志：
+
+```
+16:37:22  GET  /v1/auth/profile   401   ← 冷启动，无/失效 token（预期）
+16:37:23  POST /v1/auth/wechat    200   ← 微信登录成功
+16:37:23  GET  /v1/auth/profile   200   ← 带 token 校验通过
+          /v1/game/profile、/v1/game/fleet/mine   ← 画像链跟随
+```
+
+链路：开发者工具 → `-thomas`（`config.ts:27` 开关 `true`、`:28` 指向 `http://192.168.3.96:3333`）
+→ api-gateway `:3333` → fallback → looma `:5200`。两侧时间戳对得上，无 502、无超时。
+
+### 7.2 我方复现（同一路径，17:03）
+
+```
+1) GET  /v1/auth/profile  无 token   → 401 {"error":"unauthorized","message":"Missing or invalid Authorization header"}
+2) POST /v1/auth/wechat              → 200
+3) GET  /v1/auth/profile  带 token   → 200   user.id=f0f8231a…  email=planetx.seed@genz.ltd
+4) GET  /v1/game/profile  带 token   → 200   fleet=null（空态，非降级）
+SQLite users 72 → 72   delta=0        ← 登录未建号
+```
+
+结论：**冷启动「无 token 401」不会误清登录态，登录后立刻 200 恢复**，与 §5「iOS 冷启动恢复链」
+要验证的服务端契约同源（L4/L6 已覆盖），小程序这一侧现在是实测通过。
+
+### 7.3 为什么微信登录不建号：dev 态是**固定映射**
+
+- `WECHAT_DEV_MODE=true`（`backend/.env:28`）：dev 分支**不调**微信 `code2session`，
+  `openid = UNIFIED_SEED_OPENID or f"dev_{code[:20]}"`（`auth_routes.py:131-133`）；
+- `UNIFIED_SEED_OPENID=dev_planetx-seed` **只存在于仓库根 `.env:46`**，`backend/.env` 里没有；
+  运行中的 looma 进程环境里带着它（启动时把根 env 导入了），所以 openid 恒定；
+- 该 openid 绑定既有账号 `planetx.seed@genz.ltd`（`f0f8231a…`），`get_user_by_openid` 命中 → 直接签 token，不插行。
+
+⚠️ **这层行为取决于「启动时导入了哪份 env」**：只 `source backend/.env` 重启 looma，
+`UNIFIED_SEED_OPENID` 为空 → openid 退化成 `dev_<code前20>` → **每次登录都会新建一个账号**。
+（SQLite 里那 19 个 `dev-<unix秒>@local.test` 不是这条路径产生的，是
+`scripts/local-dev-up/smoke_check.sh:69` 的 `EMAIL="dev-$(date +%s)@local.test"` 造的。）
+
+### 7.4 必须记住：两棵树不能混开
+
+| 树 | 开关 | 目标源 | 在开发者工具里的后果 |
+|---|---|---|---|
+| `planetx-miniprogram`（主克隆） | `false` | `https://api.genz.ltd` | **静默打生产**，界面上看不出区别 |
+| `planetx-miniprogram-thomas` | `true` | `http://192.168.3.96:3333` | 打本机网关，才是联调 |
+
+主克隆已收工、工作区零差异，所以切过去**不会有任何 diff 提示**——只能靠看 looma 日志或网络面板分辨。
+要联调就固定开 `-thomas`；要提审/演示就走主克隆。
+
+### 7.5 收工账：两棵小程序树都要算
+
+| 树 | 工作区现状 | 收工动作 |
+|---|---|---|
+| 主克隆 | **干净**，= `origin/main 3c44a2f` | 无需动作 |
+| `-thomas` | 3 个 M：`config.ts` **4/3**、`cached-fetch.ts` **8/5**、`project.config.json` **4/4** | ① `config.ts` 回到 `false` + `127.0.0.1`（含那两行注释的表述），或直接 `git checkout --` 丢弃；② `project.config.json` 是 `packOptions` 键序重排，**丢弃**；③ `cached-fetch.ts` 若要留，单独一笔，别和开关混 |
+
+`-thomas` 落后主克隆 14 笔，**不要在它上面 pull**；它的存在意义只是「一台还连着 LAN 的联调机」。
+
+### 7.6 小程序的身份口径与另两端不可比（v3.1 补记，非缺陷）
+
+小程序在开发者工具里走的是 **微信登录**，不是邮箱密码：
+
+```
+iss=looma  sub=f0f8231a-ea33-4b0c-bf98-abeb54447c5d  email=planetx.seed@genz.ltd
+```
+
+因为 dev 态 `UNIFIED_SEED_OPENID` 把它**固定映射**到 `planetx.seed@genz.ltd`（§7.3），
+而鸿蒙/iOS 那两份报告测的是 `beta_free`（`sub=…0001`）。于是三端数字**天然不可直接对比**：
+
+| 项 | 小程序（`planetx.seed`） | 鸿蒙 / iOS（`beta_free` `…0001`） |
+|---|---|---|
+| `/v1/resume/list` | `total=0`（名册 id 上那 9 条旧文档这个账号看不到） | 有简历（含 §6.6 恢复可见的 9 条） |
+| `/v1/quota` | `daily_limit=99999`（seed 账号放量） | `ask` 类 30；`job_match` 类 5（v3.1 实测） |
+| 身份来源 | 微信 openid → 固定邮箱 | 邮箱密码 → 名册 id |
+
+要对齐口径，在开发者工具里改用 `authApi.login`（`/v1/auth/login`，`beta_free@looma.test`）重放一遍，
+拿到 `…0001` 再比数字。**`/v1/quota` 是多资源列表**（`job_match`、`ask`、…），比对时必须指定 `resource`，
+否则会像我第一次回归那样拿 `job_match` 的 5 去对 `ask` 的 30。
+
+> 另有一条**产品口径**（不是缺陷）：「我的」页在小程序里只读本地 store（`store.getAll()`），不画统计数字；
+> 鸿蒙 `ProfilePage` 会调 `/v1/resume/list` + `/v1/quota` 显示「简历 4 / 余量 30 / 报告 4」。
+> 要不要给小程序补这块，属 UI 对齐，需产品拍板。
+
+## 8. 三端问答（`/v1/ask`）查勘与处置（v3.1）
+
+> 触发：三端报告都把问答栏记成「只差 tatha `:8010` 没起」。这个结论**不对**——起 tatha 解决的是三个问题里
+> 最靠后的那个。本节按「契约 → 上游能力 → 真源 → 环境依赖 → 处置 → 验收」的顺序记完。
+
+### 8.1 契约是 3:1，不是「都差同一个上游」
+
+| 树 / 端 | 位置 | 发送 | 读取 |
+|---|---|---|---|
+| 小程序（主克隆） | `packages/shared-core/src/types/chat.ts:20` | `{query, session_history}` | `answer` / `sources` |
+| iOS | `App/APIClient.swift:333` | `{query, session_history}` | `answer` |
+| 鸿蒙 `-deveco` | `entry/.../pages/AiChatPage.ets:31` | `{query}` | `answer` |
+| 鸿蒙主克隆（**改前**） | `entry/.../pages/AiChatPage.ets:35` | `{message}` | `{intent, result.message, suggestions}` |
+| Tatha `:8010` | `src/tatha/api/schemas.py:13` | **要 `message`（必填）** | `{intent, result, suggestions}`，**无 `answer`** |
+| looma `:5200` | `backend/src/api/routes/ask_routes.py:123` | `query` | `{answer, intent, intent_confidence, sources, mode}` |
+
+网关原来那条 `.route("/v1/ask", post(tatha::ask))`（`main.rs:112`）是**为那 1 棵树配的**。
+所以「起 tatha」的后果是：小程序 / iOS / `-deveco` 拿 **422（缺 message）**，主鸿蒙拿 200 但没有 `answer`
+——三端里两端变红、一端假绿。**真实现客户端契约的是 looma**，不是 tatha。
+
+### 8.2 就算契约对齐，tatha 也没有模型
+
+`planetx-tatha-main/.env` 里 `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `DEEPSEEK_API_KEY` **三个全空**，
+而 `TATHA_DEFAULT_MODEL=openai/gpt-4o`、`TATHA_USE_LLM_INTENT=true`。`parse_intent` 失败会静默回退关键词规则
+（`central_brain.py:99-104`），于是「能返 200」但答的是规则文案，不是模型回答。
+
+### 8.3 looma 这一侧还有第二个坑：Chroma 首次 embedding 下载
+
+`/v1/ask` 第一次调用会拉起 Chroma 默认 embedding（`all-MiniLM-L6-v2` ONNX，**83,178,821 B**），
+S3 单连接只有 **20–40 KB/s**，v3.0 时段实测**挂满 180s 超时**（日志里就是下载进度条）。
+
+处置：改成 **8 连接 `--range` 并行**，聚合约 90 KB/s，**约 4 分钟**拉完，按 Chroma 的约定校验
+sha256 `913d7300…6ec3` 后解压到 `~/.cache/chroma/onnx_models/all-MiniLM-L6-v2/onnx/` 六件，再重启 looma 丢掉卡住的线程。
+**这是环境准备，不是代码改动**——但它决定了「问答栏现在能不能绿」，所以必须写进方案。
+
+### 8.4 处置（本轮已执行）
+
+1. **网关**：`api-gateway/src/main.rs:111-124` 注释掉 `post(tatha::ask)`，`/v1/ask` 落链尾 `fallback → :5200`；
+   `/v1/mbti` 保持显式转 `:8010`（Tatha 只留 mbti 与 `/v1/auth/verify`）。
+2. **编译坑**：`cargo build -p api-gateway` 在 `target/` 里删旧对象文件被沙箱拒（`Operation not permitted`），
+   `dangerouslyDisableSandbox` 对**后台任务**不生效；解法是 `CARGO_TARGET_DIR=/tmp/zervi-target`（1.4 GB），
+   产物再用一次提权 `cp` 回 `target/debug/api-gateway`。编译留 2 个**预期** warning：`tatha::ask` never used、
+   `TATHA_SERVICE_TOKEN` dead_code。
+3. **重启网关**：`env -u ZERVI_DEV_AUTH ./target/debug/api-gateway >> .tmp-pg/api-gateway.log 2>&1`
+   —— **必须带 `env -u`**，否则 `/v1/auth/*` 会切回网关本地账号面（§1）。
+4. **鸿蒙主克隆对齐**：`PlanetX-harmony/.../AiChatPage.ets` 的 `AskRequest{message}` → `{query}`、
+   `AskResponse` → `{answer, intent?, intent_confidence?, sources?}`、`buildReplyText` 改取 `answer`、
+   `sources` 回填到消息里。**这棵源码还没编译过**，要在 DevEco 跑一次 `assembleHap` 才算完（§9.2）。
+
+### 8.5 验收读数（全走网关 `:3333`，即三端真实入口）
+
+| 步 | 结果 |
+|---|---|
+| `POST /v1/auth/login`（beta_free） | 200 / 0.23s，`sub=…0001` |
+| consent（`ask_rag`） | `already_granted`（20:18:49 授权） |
+| **`POST /v1/ask`「你好，你能做什么？」** | **200 / 6.21s**，`intent=rag conf=0.9 mode=chat`，`answer_len=165` |
+| `POST /v1/ask`「帮我推荐一句古诗」 | 200 / 0.13s（缓存命中），`intent=poetry`，**兜底文案**（§8.6） |
+| 回归：`/v1/auth/profile`、`/v1/game/profile`、`/v1/game/fleet/mine`、`/v1/resume/list`、`/v1/quota`、`/v1/jobs/list` | 6/6 **200** |
+| `POST /v1/ask` 无 token | **403 `consent_required`**（原来 401 网关鉴权；现在是 looma 的回包，证明已落到 :5200） |
+| `POST /v1/mbti` | **502**（tatha 未起，§8.7） |
+
+网关日志同步可见 `Routing to looma legacy backend: http://localhost:5200/v1/ask`，与上面的结论互证。
+
+### 8.6 「200 了」不等于「问答真通」：内容层仍是降级态
+
+两条**互相独立**的降级，别混成一条：
+
+1. **DeepSeek 402 欠费**：日志 `LLM provider deepseek failed: 402 Client Error: Payment Required`。
+   `LLM_PROVIDER_ORDER=deepseek,ollama` 于是兜底到 `LLM_MODEL=ollama/qwen2.5-coder:1.5b`
+   —— 一个 **1.5B 的 coder 模型**在答闲聊，所以那段 165 字回答语义通顺但跑题（自称「由阿里巴巴集团研发」）。
+2. **Chroma 打不开 → 无检索**：同一请求里 `ChromaDB init failed`，两种错误轮换出现
+   —— `error returned from database: (code: 2570) disk I/O error` 与 `'RustBindingsAPI' object has no attribute 'bindings'`；
+   诗词侧同样 `Poetry ChromaDB init failed`。所以 `sources=0`，诗词只返「换个心情试试？」。
+
+**取证：这不是库损坏。** 同一路径用**前台非沙箱**解释器打开正常：
+
+```
+chromadb.PersistentClient(path='backend/data/chroma')
+→ collections: ['looma_knowledge']            # 前台（非沙箱）OK
+→ InternalError … disk I/O error (2570)       # 后台（沙箱内）FAIL
+```
+
+⇒ **启动环境**（沙箱对 SQLite 文件锁的限制）导致，不是数据问题。要让 RAG 真工作，looma 必须从**普通终端**起
+（`cd backend && ./dev.sh`），不要从自动化工具的后台沙箱起。这条也解释了为什么「重启 looma」在本轮做了两次：
+第一次是补模型、第二次是复验，但**两次都在沙箱里**，所以 `sources` 始终是 0。
+
+### 8.7 「起不起 tatha」必须拆成两个问题
+
+| 问题 | 答案 | 理由 |
+|---|---|---|
+| `/v1/ask` 要不要 tatha | **不要** | 契约与三端相反、三个 key 全空；真源是 looma |
+| `/v1/mbti` 要不要 tatha | **要**（若这条要通） | 只有 tatha 有（`app.py:153`，纯 `MBTITextAnalyzer` + 职业表，**不需要任何 LLM key**）；looma 没这个端点，改路由救不了 |
+
+注意 `TATHA_BASE_URL` 同时管这两条，起 tatha 时**别把 ask 的路由加回去**。
+
+### 8.8 两条方法学（这一轮各踩了一次）
+
+- **探 localhost 必须 `curl --noproxy '*'`**：本机 `HTTP_PROXY=127.0.0.1:55206`，不绕代理时会拿到代理伪造的
+  502/404；`8010` 初测显示 502，实际是 `000`（完全未监听）。
+- **打 LAN IP 的脚本必须绕开沙箱**：`run.py` 的入口是 `http://192.168.3.96:3333`，沙箱会把它当外部网络拦截
+  （stderr 里 `Sandbox Intercept Info`），结果是 L0 `/health` 403、L4 四项 403 —— 21:19 那次「5 条 FAIL」全是假的，
+  21:21 非沙箱重跑同一份代码就是 29/3/1（§4）。
+
+## 9. 本轮提交、收工账与快照（v3.1）
+
+### 9.1 zervi-rust：两笔，已推送
+
+| 提交 | 内容 | 文件 |
+|---|---|---|
+| `00db80d` | 身份面收口：JIT 投影建档、`gate_write()`、email 冲突改 409、dev-auth 面补 `/v1/auth/profile` | `shared/common/src/looma/auth.rs`（+168/−18）、`resume-service/src/routes.rs`（+30）、`shared/common/Cargo.toml`、`Cargo.lock`、`api-gateway/src/main.rs`（仅 `/v1/auth/profile` 那 4 行） |
+| `509aab9` | 网关 `/v1/ask` 改判回 looma | `api-gateway/src/main.rs`（+12/−2） |
+
+- **拆分方式**：`main.rs` 里有两处互不相关的改动，直接 `git add` 会绑成一笔。做法是把它俩的 diff 拆成两个单 hunk
+  补丁，先 `git apply --cached --recount /tmp/h2.patch` 只暂存 `/v1/auth/profile`，提交后再 `git add` 整个文件。
+  这样**回滚任一笔都不会把另一笔带出来**（§7 那条「两笔不要合成一次」的同一原则）。
+- **推送核实**：`54d6e8b..509aab9  main -> main`，`git ls-remote origin refs/heads/main` = `509aab9f…c0ff0`，
+  工作区零差异。
+- 编译验证：`cargo build -p api-gateway` 通过；网关已用新二进制重启（PID 44611），`/v1/ask` 实测落 :5200。
+
+### 9.2 仍未提交（本版不动的）
+
+| 位置 | 现状 | 为什么不动 |
+|---|---|---|
+| `PlanetX-harmony/.../AiChatPage.ets` | 已改契约（§8.4-4） | **未编译**（需要 DevEco `assembleHap`）。没编译过的 ArkTS 不进仓库 |
+| `PlanetX-harmony` 另 7 个 M + 1 个未跟踪（`PrivacyStore.ets`） | LAN 源、适配器、`Index`/`EntryAbility` 等 | 属联调配置与既有工作区改动，收工时统一处理 |
+| `PlanetX-harmony-deveco` 4 个 M | 同上 | 同上 |
+| 两个鸿蒙的 `build-profile.json5` 模板化 | 各一笔**本地**提交（`b2167a2` / `d4cae9e`） | 未推送；若推，另一侧 pull 会删掉本地实体文件 |
+| `planetx-miniprogram-thomas` | 3 个 M（§7.5） | 唯一连 LAN 的联调树，收工单独算 |
+
+### 9.3 `PLAN.md` 本身无处可推（需要拍板）
+
+`~/Desktop/declare/` **不是 git 仓库**（`git status` → `fatal: not a git repository`），
+所以本文件与同目录的 `run.py`、`manifest.json`、`baseline.json`、`align_roster_ids.py`、`report.*`
+**没有远端可推**。两条路：
+
+1. 单独建仓（`GenzLTD/conformance`），把整个 `conformance/` 提上去；`PLAN.md` 里那些 `conformance/PLAN.md` 的
+   相对引用才成立；
+2. 并入 `zervi-rust/docs/conformance/`，好处是与被验收的代码同仓、同一次 PR 可审；代价是 `PLAN.md` 里的路径引用要改。
+
+本版**两件都没做**，等明确指令——把文档塞进哪个仓是有后果的决定（README 与 8 处路径引用都要跟着改）。
+
+### 9.4 looma 重启记录（本轮两次）
+
+| 次 | 目的 | 结果 |
+|---|---|---|
+| 21:05 / 21:09 | 补完 ONNX 模型后丢掉卡住的下载线程 | `/v1/ask` 从 180s 超时 → **200 / 6.21s** |
+| 21:16 | 用户要求的复验重启 | `health=200`；微信登录 **73→73 delta=0**（`UNIFIED_SEED_OPENID` 仍生效，§7.3 成立） |
+
+启动方式：`cd backend && ./dev.sh >> /tmp/looma-dev-5200.log 2>&1`（`exec python run.py`，`FLASK_PORT=5200`，
+带 debug reloader，所以是**两个** PID）。⚠️ 从自动化工具的后台起会带沙箱，导致 Chroma 打不开（§8.6）；
+要让 RAG 真工作请在普通终端起。
+
+### 9.5 v3.1 结束时的事实快照（21:25）
+
+| 项 | 值 |
+|---|---|
+| 服务 | `:3333` api-gateway（PID 44611，**不带** `ZERVI_DEV_AUTH`，`origin/main=509aab9` 的构建）、`:5200` looma（21:16 起，两进程）、`:3003`/`:3004` rust 服务 |
+| 未起 | `:8010` tatha（`/v1/mbti` 502）、`:3010` company-service（7 条 enterprise 502）、`:5433` pgvector（无消费方） |
+| `/v1/ask` | **200**（走 looma；`sources=0`，DeepSeek 402 → Ollama 兜底） |
+| 冒烟 | PASS=11 FAIL=0 |
+| 验收器 | 29 通过 / 3 警告 / 1 失败（唯一失败 L1 三端入口不一致）；**必须非沙箱跑** |
+| SQLite / PG | 73 用户（58 有邮箱）/ 32 用户（31 有邮箱）；名册 4 行 id 两侧逐行相等，L6 缺失 0 |
+| 代码 | zervi-rust 干净 = `origin/main`；鸿蒙主克隆 1 个未编译改动待 DevEco；`-thomas` 3 个 M 待收工 |
+
+**一句话结论（v3.1）**：问答栏的**阻断点不在 tatha**，在「网关把 `/v1/ask` 特判给了一个契约相反且没有模型的上游」；
+路由改正后三端契约同时成立、HTTP 已通。剩下两件是**环境/账号**问题而不是代码问题：
+DeepSeek 欠费（回答质量）与沙箱启动（RAG 检索）。`/v1/mbti` 是唯一还需要 tatha 的端点，且与 ask 无关。

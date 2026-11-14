@@ -1,0 +1,116 @@
+{
+  "gateway": "http://192.168.3.96:3333",
+  "allowed_origins": [
+    "http://192.168.3.96:3333",
+    "https://api.genz.ltd"
+  ],
+  "stub_marker": "legacy-stub",
+  "unregistered_probe": "/v1/__conformance_unregistered__",
+  "ends": [
+    {
+      "id": "miniprogram",
+      "root": "/Applications/ServBay/www/planetx-miniprogram",
+      "origin": {
+        "kind": "miniprogram",
+        "file": "packages/miniprogram/utils/config.ts"
+      },
+      "path_globs": [
+        "packages/miniprogram/**/*.ts"
+      ],
+      "exclude": [
+        "**/node_modules/**",
+        "**/__tests__/**",
+        "**/*.test.ts",
+        "**/*.d.ts"
+      ]
+    },
+    {
+      "id": "ios",
+      "root": "/Applications/ServBay/www/zervi-ios",
+      "origin": {
+        "kind": "xcconfig",
+        "file": "Config.xcconfig",
+        "key": "SERVER_BASE_URL"
+      },
+      "path_globs": [
+        "App/**/*.swift"
+      ],
+      "exclude": [
+        "**/Vendor/**"
+      ]
+    },
+    {
+      "id": "harmony",
+      "root": "/Applications/ServBay/www/PlanetX-harmony",
+      "origin": {
+        "kind": "ts_const",
+        "file": "entry/src/main/ets/shared-core/api/config.ts",
+        "key": "LOOMA_BASE"
+      },
+      "extra_origins": [
+        {
+          "kind": "ts_ctor_default",
+          "file": "entry/src/main/ets/platform-adapter/network/HarmonyNetworkAdapter.ets"
+        }
+      ],
+      "path_globs": [
+        "entry/src/**/*.ets",
+        "entry/src/**/*.ts"
+      ],
+      "exclude": [
+        "**/oh_modules/**",
+        "**/node_modules/**",
+        "**/*.test.ts"
+      ]
+    },
+    {
+      "id": "harmony-deveco",
+      "root": "/Applications/ServBay/www/PlanetX-harmony-deveco",
+      "origin": {
+        "kind": "ts_const",
+        "file": "entry/src/main/ets/shared-core/api/config.ts",
+        "key": "LOOMA_BASE"
+      },
+      "extra_origins": [
+        {
+          "kind": "ts_ctor_default",
+          "file": "entry/src/main/ets/platform-adapter/network/HarmonyNetworkAdapter.ets"
+        }
+      ],
+      "path_globs": [
+        "entry/src/**/*.ets",
+        "entry/src/**/*.ts"
+      ],
+      "exclude": [
+        "**/oh_modules/**",
+        "**/node_modules/**",
+        "**/*.test.ts"
+      ]
+    }
+  ],
+  "auth": {
+    "email": "conformance@zervi.test",
+    "password": "Conformance!2026",
+    "name": "conformance",
+    "register": "/v1/auth/register",
+    "login": "/v1/auth/login",
+    "profile": "/v1/auth/profile"
+  },
+  "miniprogram_guard": {
+    "repo": "/Applications/ServBay/www/planetx-miniprogram",
+    "test": "packages/miniprogram/utils/__tests__/config.test.ts",
+    "mode_flag": "packages/miniprogram/utils/config.ts"
+  },
+  "identity": {
+    "pg_env": "/Applications/ServBay/www/zervi-rust/.env",
+    "sqlite_env": "/Applications/ServBay/www/looma-zervi-dev/backend/.env",
+    "probe_paths": [
+      "/v1/quota",
+      "/v1/game/profile"
+    ]
+  },
+  "looma": {
+    "health": "http://127.0.0.1:5200/health",
+    "expect_service": "looma-backend"
+  }
+}
