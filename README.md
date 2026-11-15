@@ -196,7 +196,8 @@ v3.4 栈上按小程序契约 `{query, session_history}` 经 `:3333/v1/ask` 拿�
 （`PrivacyStore.ets`，preferences 直读直写替代 persistProp，冷启动 ×2 不再弹门）。
 ⚠️ 新口径：**答案缓存 TTL 只有 120 秒**（`ask_routes.py:33`）——「缓存命中不烧配额」只在 120 s 内成立，
 跨小时验收不能指望缓存兜住。`b2167a2`（build-profile 模板化）已推鸿蒙主克隆 origin；
-⚠️ 含签名口令的旧 build-profile **仍在远端 git 历史里**，彻底清除需改写历史+强推（待拍板）。详见 `PLAN.md` §7.9 / §9.12。
+⚠️ ~~含签名口令的旧 build-profile 仍在远端 git 历史里~~ **已消解（v3.9）**：4 个口令值 + 6 个证书路径
+pickaxe 全历史零命中，口令从未入库，无需改写历史。详见 `PLAN.md` §7.9 / §9.12 / §10.4。
 
 **收工完成 + 生产复验（v3.9，2026-11-15 晨）**：三端 + deveco 四棵树全部回生产入口（联调改动 stash 可恢复），
 验收器已改造为模式自适应（收工态下 L4/L6 夹具会写现网数据故 SKIP），收工态复跑
@@ -205,3 +206,12 @@ v3.4 栈上按小程序契约 `{query, session_history}` 经 `:3333/v1/ask` 拿�
 ② api.genz.ltd 后端 `eb7b258` 在两个远端仓的任何 ref 中都不存在（Vultr 部署溯源待确认）。
 另：**「签名口令历史改写」拍板项经 pickaxe 实测消解**——4 个口令值 + 6 个证书路径从未进入任何提交，
 历史本来就是干净的，无需强推。详见 `PLAN.md` §10。
+
+**临时切 106 的独立 e2e 轮（v3.10，2026-11-15 晨）**：四棵树入口临时指 `http://106.52.73.17` 跑完已全部恢复
+`https://api.genz.ltd`（收工态 L0/L1/L5 复绿）。conformance 联调态打 106：**20/2/5**（5 FAIL 中 1 个是
+误探本机 :5200，真缺口 = `/v1/mbti` ×2 与 `users/profile update` ×2）；单独 e2e 矩阵 **25 ok / 1 fail**，
+唯一失败 `POST /v1/ask` → 500「问答服务暂时不可用」。根因候选按可能性：① DeepSeek key 无效/欠费——
+「标称 configured」的 `_probe_base` **只验网络可达不验 key**（app.py:123）；② RAG 向量链路（EMBED 默认
+openai 优先、106 未配）；③ BrainNotConfigured（低）。定位判据见 `PLAN.md` §11.3。另：微信假 code 已从
+`appid missing` 进阶为 `invalid code`（106 已配 AppID）；夹具账号 `conformance106@zervi.test` 残留在 106；
+`CANARY_PASSWORD` 待提供后补跑只读 cloudtest 段。详见 `PLAN.md` §11。

@@ -1389,3 +1389,69 @@ v3.8 遗留「旧 build-profile.json5 含签名口令仍在远端历史」——
 （403/401 信封逐字一致），但有两个生产缺口待办——① tatha 端点未上生产（`/v1/mbti` 404）；
 ② api.genz.ltd 后端 `eb7b258` 溯源不明。「签名口令历史」拍板项经 pickaxe 实测消解，
 无需改写历史。三端联调的一致性结论至此**在配置与契约两层都带实证地成立**。
+
+## 11. 临时切 106 的独立 e2e 轮（v3.10，2026-11-15 08:13–08:30）
+
+四棵树入口临时改指 `http://106.52.73.17`（nginx 直连，绕 Cloudflare），跑完已全部恢复
+`https://api.genz.ltd` 并复跑收工态 L0/L1/L5 全绿。恢复后复核（08:13）：小程序 `USE_LOCAL_GATEWAY=false`、
+iOS `SERVER_BASE_URL = https:/$()/api.genz.ltd`、两鸿蒙 `LOOMA_BASE = 'https://api.genz.ltd'`，
+四树 `git status` 干净（仅 zervi-ios 遗留未跟踪 `?? .hvigor/`，见 §9 可选 gitignore 项）。
+
+### 11.1 conformance（联调态，入口临时=106）：20 PASS / 2 WARN / 5 FAIL
+
+| FAIL | 定性 |
+|---|---|
+| L0 本机 :5200 | **误探本机**——联调态 L0 会探本机栈，非 106 的缺口 |
+| L2/L3 `/v1/mbti` ×2 | 真缺口：tatha 未上 106（与 SG 同样 404） |
+| L2/L3 `users/profile update` ×2 | 真缺口：106 缺该端点（62cfa10 轨差异，待核对路由表） |
+
+鉴权 L4 全绿（夹具注册 201 → profile 三态正确）；夹具账号 `conformance106@zervi.test` 已写入 106，属测试残留。
+
+### 11.2 单独 e2e 矩阵：25 ok / 1 fail
+
+- **唯一失败：`POST /v1/ask` → 500「问答服务暂时不可用」**（见 §11.3 根因分析）。
+- 微信假 code → `400 wechat_error / invalid code`——相对 11-09 的 `appid missing`，**106 已配 AppID**（进阶一级）。
+- 支付区 CN/CNY/wechat（providers=[]）；`job-posts` 403 = free 档预期。
+- 只读巡检（e2e-resume-stack.py --readonly 的 cloudtest 段）缺 `CANARY_PASSWORD` 未跑——待 Jason 提供。
+
+### 11.3 ask 500 根因分析（62cfa10 静态排查）
+
+62cfa10 = `feat/core-selfcontained` tip，**是 main（81d719f）的纯后裔**（领先 24 笔、main 独有 0 笔）。
+注意：昨天的区域基线修复（b06e03f 审计 + bb0e5c6 OLLAMA_MODEL）推在 `ops/pg-export-safe-default`，
+**不在 main、也不在 62cfa10**——106 跑的是修复前的 ask 链。
+
+ask 链路：`get_brain()`（thomas_core/brain.py 注入点）→ `dispatch()` → 任何异常落
+「退配额 + 500 问答服务暂时不可用」（ask_routes.py:231）。三个候选根因，按可能性排序：
+
+1. **DeepSeek key 无效/欠费（最可能）**：「标称 configured」来自 admin llm-ops 的 `_probe_base`
+   （app.py:123）——它只验**网络可达**（任何 HTTP 响应都行，401 也算见过），**完全不验 key 有效性**。
+   真实 chat completion 401/402 → 异常 → 500。SG 走 openai 优先所以不受影响。
+2. **RAG/向量链路挂**：62cfa10 的 `EMBED_PROVIDER_ORDER` 默认 `openai,ollama,deepseek`——
+   openai 在 106 未配，落到 ollama embed；若 106 无 embed 模型或 Chroma 连不上 → rag 意图 dispatch 抛。
+   分支已含 857e870「请求线程不再下载向量模型」，说明作者踩过同类坑。
+3. **BrainNotConfigured（低）**：106 走宿主入口（:5200 create_app 会 register_brain），
+   缺省惰性 import central_brain 同仓可用。
+
+**一步定位判据**（下次上 106 时任选其一）：
+- 后端日志 grep `ask dispatch failed`，紧跟的 exception 堆栈一行即可区分（401/402=key，chroma=向量）；
+- `GET /admin/llm-ops` 看 deepseek 的 status 具体值：`ok`=key 有效，`http_401`=key 无效实锤；
+- 用非 RAG 意图（闲聊）打 `/v1/ask`：仍 500 → LLM 层（key）；仅 rag 意图 500 → 向量链路。
+
+### 11.4 与 SG 的实测差异（本轮）
+
+| 项 | 106 | SG |
+|---|---|---|
+| 入口（收工客户端） | 临时才指向 | 正常指向 |
+| 轨 / tip | looma / 62cfa10（含 main 全部，不含 ops 修复） | vultr / eb7b258（溯源不明） |
+| LLM | deepseek 优先，ask=500 | openai 优先 |
+| 支付 | CN / CNY / wechat | US / stripe |
+| `/v1/mbti` | 404 | 404 |
+| 微信假 code | invalid code（已配 AppID） | 本轮未打 |
+| 契约 401/403 | 成立 | 成立 |
+
+### 11.5 遗留（本轮新增）
+
+1. **106 ask 500 是当前最高优先阻断**（比「入口能不能打到」更靠前）——按 §11.3 判据定位。
+2. 106 夹具账号 `conformance106@zervi.test` 残留（只读巡检可清；或下轮用 CANARY_PASSWORD 走 cloudtest 段）。
+3. `CANARY_PASSWORD` 待提供后跑 `e2e-resume-stack.py --readonly` cloudtest 段。
+4. 106 的 `users/profile update` 404 缺口待核对（62cfa10 路由表 vs main）。
