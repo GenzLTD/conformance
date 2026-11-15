@@ -246,3 +246,10 @@ P1-1/P1-2 关闭：`manifest.tracks`（cn/overseas + expect/region_keys/contract
 ——上游配额非代码）；DoD-4 仍缺 tatha。SG 排障链钉死：OPENAI_BASE_URL 空 → OPENAI_MODEL 空（同族
 空串陷阱，central_brain 两处 `or` 兜底 = `d24712a` 已推 unify/dual-track-stack）→ 429 上游。
 ⚠️ 现网漂移：SG = 381042d+补丁 ≠ tag，下笔 tag（v0.1.19）重部归位。详见 `PLAN.md` §12.7。
+
+**v3.14（2026-11-15 09:11）**：**双轨验证首轮 PASS 33/0/0/1/0**（`run.py --only L0,L1,L5,L7`）。
+P1-1/P1-2 关闭：`manifest.tracks`（cn/overseas + expect/region_keys/contract_probes）+ L0 双轨 health
+同源检查 + L7 两轨契约信封 diff。DoD-1/2/5 ✅；DoD-3 两轨 HTTP 200（106 内容通，SG 卡 OpenAI 429
+——上游配额非代码）；DoD-4 仍缺 tatha。SG 排障链钉死：OPENAI_BASE_URL 空 → OPENAI_MODEL 空（同族
+空串陷阱，central_brain 两处 `or` 兜底 = `d24712a` 已推 unify/dual-track-stack）→ 429 上游。
+⚠️ 现网漂移：SG = 381042d+补丁 ≠ tag，下笔 tag（v0.1.19）重部归位。详见 `PLAN.md` §12.7。
