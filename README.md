@@ -222,3 +222,12 @@ users/avatar、feedback/*）；③ §11.3 ask 500 根因降为**候选未实锤*
 新增 **§12 双轨化路线图**：P0 修 ask + ops 合 main + release tag 双轨重部 + /health 溯源；
 P1 run.py 双轨化 + L7 两轨契约 diff + e2e 区域参数化；P2 tatha 上双轨 + e2e 账号规范化。
 DoD：两轨 /health 同 commit、双轨读数全绿、L7 零差异、ask/mbti 两轨 200、区域差异只剩 env 声明项。
+
+**v3.12（2026-11-15 08:37）**：Jason SSH 实测两台可达（SG root@139.180.184.25 / Docker bind-mount，
+106 ubuntu@106.52.73.17 / systemd+release kit），§12 路线定稿（§12.5）：① fetch 订正——origin/main 实为
+42827a2（**PR #53 已合 feat**），真实分叉 main 5 / feat 8，ops 6 笔两边未合（gitignore 同族冲突预警）；
+② ask 500 由日志实锤收窄——`All LLM providers unavailable` = deepseek 挂 + 106 无 ollama 兜底；
+③ eb7b258 为孤儿 SHA（SG 对象库损坏 + GitHub 无对象），统一版本不可锚定它，须先合流（feat+ops→main）
+→ 打 tag → 106 用 release kit、SG 用 compose（先 re-clone/rsync 修 .git）各部一次；
+④ 统一的是 git SHA + `/health.git_commit`，运行时形态（Docker vs systemd）与 env（两轨各自维护，
+WeChat AppID 相同别误并）不求统一。详见 `PLAN.md` §12.5 / §11.3(v3.12)。

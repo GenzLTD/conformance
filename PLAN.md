@@ -1422,17 +1422,22 @@ iOS `SERVER_BASE_URL = https:/$()/api.genz.ltd`、两鸿蒙 `LOOMA_BASE = 'https
 > 08:23 Jason 复核：夹具 ask 在 106 仍复现 500「问答服务暂时不可用」——故障本身实锤；
 > 但以下三个候选**尚未打实**（未打到 `/admin/llm-ops` 具体值或后端堆栈），不能当定案。
 
-62cfa10 = `feat/core-selfcontained` tip，**是 main（81d719f）的纯后裔**（领先 24 笔、main 独有 0 笔）。
-注意：昨天的区域基线修复（b06e03f 审计 + bb0e5c6 OLLAMA_MODEL）推在 `ops/pg-export-safe-default`，
-**不在 main、也不在 62cfa10**——106 跑的是修复前的 ask 链。
+62cfa10 与 main 的关系 **v3.12 订正**（初稿基于本地陈旧 main=81d719f 得出「纯后裔」，fetch 后推翻）：
+`origin/main` 实为 `42827a2`，**PR #53 已把 feat/core-selfcontained 合入 main**——62cfa10 的 24 笔已在 main；
+当前真实分叉 = main 独有 5 笔（#53 合并、退 Tianyi 部署、CI 反串扰守卫、删 split-dryrun2、gitignore 修复）
+vs feat 独有 8 笔（62cfa10 微信账本、b2f061d 微信/华为同人、857e870 禁下载向量模型、2bb6919 nginx、
+cafbee4 deploy-106 CI、宿主钉 thomas-core ×3）。
+注意：昨天的区域基线修复（b06e03f 审计 + bb0e5c6 OLLAMA_MODEL）在 `ops/pg-export-safe-default`，
+**main 与 feat 都还没合它**（`--is-ancestor` 双 NO，fetch 后实测）。
 
 ask 链路：`get_brain()`（thomas_core/brain.py 注入点）→ `dispatch()` → 任何异常落
 「退配额 + 500 问答服务暂时不可用」（ask_routes.py:231）。三个候选根因，按可能性排序：
 
-1. **DeepSeek key 无效/欠费（最可能的候选，未实锤）**：「标称 configured」来自 admin llm-ops 的 `_probe_base`
-   （app.py:123）——它只验**网络可达**（任何 HTTP 响应都行，401 也算见过），**完全不验 key 有效性**。
-   真实 chat completion 401/402 → 异常 → 500。SG 走 openai 优先所以不受影响。
-2. **RAG/向量链路挂**：62cfa10 的 `EMBED_PROVIDER_ORDER` 默认 `openai,ollama,deepseek`——
+1. **LLM 层全挂 + 无兜底（v3.12 由日志收窄，结构实锤）**：106 后端日志已有
+   **`All LLM providers unavailable`**——deepseek 主路挂（key 无效 or 网络不通，二者待区分）且
+   **106 本机无 ollama（:11434 拒绝），兜底不存在**。这与 `_probe_base` 只验可达不验 key 的缺口
+   （app.py:123）吻合：「标称 configured」不代表真可用。SG 走 openai 主路所以不受影响。
+2. **RAG/向量链路挂（候选降低）**：62cfa10 的 `EMBED_PROVIDER_ORDER` 默认 `openai,ollama,deepseek`——
    openai 在 106 未配，落到 ollama embed；若 106 无 embed 模型或 Chroma 连不上 → rag 意图 dispatch 抛。
    分支已含 857e870「请求线程不再下载向量模型」，说明作者踩过同类坑。
 3. **BrainNotConfigured（低）**：106 走宿主入口（:5200 create_app 会 register_brain），
@@ -1533,3 +1538,46 @@ P2-* 随 P0/P1 顺手带过，不单独占轮次
 3. 106 ask 200（境内 LLM 链通）、SG ask 200（海外链通）；
 4. `/v1/mbti` 两轨 200（tatha 上双轨）；
 5. 区域差异仅剩：LLM 优先序、支付区、AppID——且都在 manifest/env 里声明可查。
+
+### 12.5 SSH 实测修订与统一路线定稿（v3.12，2026-11-15 08:37）
+
+**SSH 能力已通**（两台都能登，发布通道现成）：
+
+| 机 | 登录 | 运行形态 |
+|---|---|---|
+| SG vultr-overseas → 139.180.184.25 | ✅ root + `~/.ssh/vultr_overseas` | Docker：looma-backend bind-mount `/opt/looma-zervi/backend` |
+| 106 → 106.52.73.17 | ✅ ubuntu@106.52.73.17 + `~/.ssh/deploy106_looma`（非 root） | systemd + gunicorn；`current → releases/62cfa10` + 106-deploy-kit |
+
+**现网版本事实（SSH 核实）**：SG `/health` = eb7b258 / stack-v0.1.17（**孤儿 SHA**：SG `/opt/looma-zervi`
+对象库损坏且 GitHub 无此对象，只能 re-clone 或 rsync 已知 tip）；106 = 62cfa10（盘上有 release）。
+区域配置已分区正确：SG `DEPLOY_REGION=SG`、openai,ollama、Stripe、QCC off；106 `DEPLOY_REGION=CN`、
+deepseek（未显式写 order）、微信、QCC on。106 回退 LLM 不存在（本机无 ollama）。
+
+**ask 500 收窄（日志实锤）**：106 日志已有 `All LLM providers unavailable`——deepseek 主路挂
+（key vs 网络待区分）+ 无 ollama 兜底；§11.3 候选 1 由「猜测」升级为「结构实锤」，候选 2/3 降级。
+
+**统一版本判定**（统一的是 git SHA/tag，不是统一环境）：
+
+| 维度 | 判定 |
+|---|---|
+| 同一套业务代码打到两台 | ✅ 可行：SG 改 backend + rebuild/restart；106 丢 releases/<sha> 再切 symlink |
+| 以 eb7b258 为统一目标 | ❌ 不可行：孤儿 SHA，远端/本机仓都不存在 |
+| 以 62cfa10 为统一目标 | ⚠️ 不推荐：与 origin/main 分叉（5/8），且不含 ops 修复 |
+| 以 origin/main（42827a2）直接重部 | ⚠️ 半可行：SG 可吃；106 会丢 feat 上 8 笔（含 857e870 禁下载向量模型、微信账本修复） |
+| 区域差异保留 | ✅ 统一版本后 CN ≠ SG 必须保持（LLM/支付/QCC） |
+
+**落地条件（比 §12.1 初稿多挖到的坑）**：
+1. **先合流再打 tag**：feat 独有 8 笔 + ops 独有 6 笔 → main，再打 `stack-v0.1.18`（顺延），两边都从
+   同一存在于 GitHub 的 tag 部署。⚠️ ops 的 17a95fa「忽略规则移到文件末尾」与 main 的 42827a2
+   「gitignore 被反选块覆盖的规则移到文件末尾」是同族修复，合流时可能冲突，需手工归并。
+2. **先修 106 ask**：至少保证 deepseek 真可用（查 key/网络），或装 ollama 兜底；否则统一版本后 106 仍红。
+3. **修 SG git 工作树**：`/opt/looma-zervi/.git` 无 main 对象，不能靠 git checkout 升级；re-clone 或
+   rsync 已知 tip（bind-mount 仍可用）。
+4. **不求运行时形态统一**：Docker vs systemd 并存即可；统一的是代码 SHA + `/health.git_commit`。
+5. **WeChat AppID 两边相同**——统一代码时别误改成「一套 env 拷贝」，env 仍两轨各自维护。
+
+**最短可行路径**：合流（feat+ops → main，处理 gitignore 冲突）→ 打可溯源 tag → 106 用 release kit、
+SG 用 compose/bind-mount（先修好 .git）各部一次 → 验收只允许区域配置差，`git_commit` 必须相同。
+
+**§12.1 修订对照**：P0-2 改为「合流 feat(8)+ops(6) → main（处理 gitignore 同族冲突）」；
+P0-3 的 tag 基线从「main 42827a2」改为「合流后的新 main」；P0-1 判据补日志实锤（见 §11.3 v3.12）。
