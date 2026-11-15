@@ -121,7 +121,8 @@
       "expect": {
         "deploy_track": "looma",
         "llm_provider": "deepseek",
-        "qcc_configured": true
+        "qcc_configured": true,
+        "looma_sha_kind": "deploy_tip"
       }
     },
     "overseas": {
@@ -131,18 +132,19 @@
       "expect": {
         "deploy_track": "vultr",
         "llm_provider": "openai",
-        "qcc_configured": false
+        "qcc_configured": false,
+        "looma_sha_kind": "join_pin"
       }
     },
-    "same_keys": ["git_commit", "service", "status", "version", "llm_configured"],
+    "same_keys": ["looma_sha", "service", "status", "version", "llm_configured"],
     "region_keys": [
       "deploy_track",
+      "git_commit",
       "llm_provider",
       "llm_provider_order",
       "qcc_configured",
       "vultr_tag",
       "stack_sha",
-      "looma_sha",
       "looma_sha_kind",
       "providers_configured"
     ],
