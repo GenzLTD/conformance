@@ -61,7 +61,7 @@
 > `deepseek/ok 300→98 tok 1158ms`；② **新增 §7.9**：答案缓存 TTL 只有 **120 秒**（`ask_routes.py:33`），
 > §7.7「缓存不烧配额」**只在 120 s 内成立**；③ **补记 P1 隐私门缺陷与修复**（§9.12）；
 > ④ `b2167a2`（build-profile 模板化）已推 `PlanetX-harmony` origin，`d4cae9e` 与其字节级等价、无需推；
-> ⑤ 遗留：含口令的旧 build-profile 仍在远端**历史**里，彻底清除需改写历史+强推（待拍板）。
+> ⑤ ~~遗留：含口令的旧 build-profile 仍在远端历史~~ **已消解（§10.4）**：pickaxe 实测口令从未入库，无需改写历史。
 
 ## 0. 环境事实
 
@@ -1308,8 +1308,8 @@ HID 点击也进不了远程 framebuffer，这三栏未能手点截图。已覆�
 `-deveco` 克隆的 `d4cae9e` 与 `b2167a2` **字节级等价**（`build-profile.json5.example` 补丁 md5 相同），
 且 `-deveco` 落后 origin 21 笔（直接推必 non-fast-forward 被拒）——**无需推**，正确收法是本地
 `stash 4 M → reset --hard origin/main → stash pop`（动它的工作区，有并行会话在用，**未擅自执行，待拍板**）。
-⚠️ **遗留**：旧版 `build-profile.json5` 含签名口令的提交**仍在远端仓库历史**里（`b2167a2` 只是从 HEAD 移除）；
-彻底清除需改写历史 + 强推，影响所有已克隆副本，须另行拍板。
+⚠️ ~~遗留：旧版 build-profile 含口令仍在远端历史~~ **已消解（v3.9 §10.4，2026-11-15 复核再确认）**：
+4 个口令值 + 6 个证书路径 pickaxe 全历史零命中，口令从未进入任何提交——**无需改写历史、无需强推**，该项关闭。
 
 ---
 
@@ -1403,7 +1403,10 @@ iOS `SERVER_BASE_URL = https:/$()/api.genz.ltd`、两鸿蒙 `LOOMA_BASE = 'https
 |---|---|
 | L0 本机 :5200 | **误探本机**——联调态 L0 会探本机栈，非 106 的缺口 |
 | L2/L3 `/v1/mbti` ×2 | 真缺口：tatha 未上 106（与 SG 同样 404） |
-| L2/L3 `users/profile update` ×2 | 真缺口：106 缺该端点（62cfa10 轨差异，待核对路由表） |
+| L2/L3 `users/profile update` ×2 | **两边共缺的产品待办（§2）**——08:23 复核：SG 上 `/v1/users/profile` 同样 404，
+  **不是 106 独有轨差**（v3.10 初稿表述偏窄，已订正） |
+
+同轮实测还发现 `users/avatar`、`feedback/*` 在两轨同样 404——同属该产品待办，初稿表里漏写，此处补记。
 
 鉴权 L4 全绿（夹具注册 201 → profile 三态正确）；夹具账号 `conformance106@zervi.test` 已写入 106，属测试残留。
 
@@ -1414,7 +1417,10 @@ iOS `SERVER_BASE_URL = https:/$()/api.genz.ltd`、两鸿蒙 `LOOMA_BASE = 'https
 - 支付区 CN/CNY/wechat（providers=[]）；`job-posts` 403 = free 档预期。
 - 只读巡检（e2e-resume-stack.py --readonly 的 cloudtest 段）缺 `CANARY_PASSWORD` 未跑——待 Jason 提供。
 
-### 11.3 ask 500 根因分析（62cfa10 静态排查）
+### 11.3 ask 500 候选根因分析（62cfa10 静态排查，**未实锤**）
+
+> 08:23 Jason 复核：夹具 ask 在 106 仍复现 500「问答服务暂时不可用」——故障本身实锤；
+> 但以下三个候选**尚未打实**（未打到 `/admin/llm-ops` 具体值或后端堆栈），不能当定案。
 
 62cfa10 = `feat/core-selfcontained` tip，**是 main（81d719f）的纯后裔**（领先 24 笔、main 独有 0 笔）。
 注意：昨天的区域基线修复（b06e03f 审计 + bb0e5c6 OLLAMA_MODEL）推在 `ops/pg-export-safe-default`，
@@ -1423,7 +1429,7 @@ iOS `SERVER_BASE_URL = https:/$()/api.genz.ltd`、两鸿蒙 `LOOMA_BASE = 'https
 ask 链路：`get_brain()`（thomas_core/brain.py 注入点）→ `dispatch()` → 任何异常落
 「退配额 + 500 问答服务暂时不可用」（ask_routes.py:231）。三个候选根因，按可能性排序：
 
-1. **DeepSeek key 无效/欠费（最可能）**：「标称 configured」来自 admin llm-ops 的 `_probe_base`
+1. **DeepSeek key 无效/欠费（最可能的候选，未实锤）**：「标称 configured」来自 admin llm-ops 的 `_probe_base`
    （app.py:123）——它只验**网络可达**（任何 HTTP 响应都行，401 也算见过），**完全不验 key 有效性**。
    真实 chat completion 401/402 → 异常 → 500。SG 走 openai 优先所以不受影响。
 2. **RAG/向量链路挂**：62cfa10 的 `EMBED_PROVIDER_ORDER` 默认 `openai,ollama,deepseek`——
@@ -1449,9 +1455,81 @@ ask 链路：`get_brain()`（thomas_core/brain.py 注入点）→ `dispatch()` �
 | 微信假 code | invalid code（已配 AppID） | 本轮未打 |
 | 契约 401/403 | 成立 | 成立 |
 
-### 11.5 遗留（本轮新增）
+### 11.5 遗留（本轮新增，08:27 Jason 复核后订正）
 
-1. **106 ask 500 是当前最高优先阻断**（比「入口能不能打到」更靠前）——按 §11.3 判据定位。
+1. **106 ask 500 是当前最高优先阻断**（比「入口能不能打到」更靠前）——按 §11.3 判据定位（候选未实锤）。
 2. 106 夹具账号 `conformance106@zervi.test` 残留（只读巡检可清；或下轮用 CANARY_PASSWORD 走 cloudtest 段）。
 3. `CANARY_PASSWORD` 待提供后跑 `e2e-resume-stack.py --readonly` cloudtest 段。
-4. 106 的 `users/profile update` 404 缺口待核对（62cfa10 路由表 vs main）。
+4. ~~106 的 users/profile update 404 缺口待核对~~ **订正：两轨共缺的产品待办（§2）**——SG 同样 404，
+   非轨差；同批还有 `users/avatar`、`feedback/*`。
+
+### 11.6 Jason 复核（08:23）与本轮小结
+
+复跑 run.py 收工态 **PASS 13/0/0/4/0**（与 §10.2 一致）、四树入口全打 SG、deveco `HEAD==origin/main==d9c52e6`、
+62cfa10 含 main 祖先（`--is-ancestor` 实测）、b06e03f/bb0e5c6 确在 ops 分支不在 62cfa10；现网契约两轨
+403/401 逐字一致、mbti/verify 两轨仍 404（SG 本轮一次 SSL 超时，实质仍缺）。**v3.9–v3.10 主体属实**，
+订正三处表述（§9.12 口令历史过时段已清、§11.1 users/* 改两轨共缺、§11.3 根因降为候选未实锤）。
+
+---
+
+## 12. 双轨化路线图（v3.11，2026-11-15 定稿）
+
+**目标形态**：一份代码（main @ release tag）+ 两套区域配置（CN / OVERSEAS）+ 两台真机
+（106=境内轨、api.genz.ltd=海外轨）+ 一个双轨验收器。原则：**代码同源、配置分区、验收双轨**——
+任何两轨差异必须可归因到区域配置，而不是版本漂移。当前差距：SG=eb7b258（溯源不明）、
+106=62cfa10（不含 ops 修复）、ask 500 阻断、验收器只测 SG。
+
+### 12.1 P0——先让两轨「可测」（阻塞项）
+
+| # | 动作 | 判据 / 备注 |
+|---|---|---|
+| P0-1 | 修 106 ask 500 | 按 §11.3 三条判据定位（日志堆栈 / llm-ops status 值 / 非 RAG 意图对照）；
+  首选查 DEEPSEEK_API_KEY 有效性（`_probe_base` 只验可达不验 key） |
+| P0-2 | 区域基线修复合入 main | `ops/pg-export-safe-default`（b06e03f 审计 + bb0e5c6 OLLAMA_MODEL）→ main，
+  跑一遍本地栈冒烟后合；62cfa10 分支与 main 的后续归并方式待拍板（分支领先 24 笔） |
+| P0-3 | 打 release tag 并双轨重部 | main 打 `stack-v0.1.18`（或顺延现有轨号）；两轨都从同一 tag 部署，
+  差异只留环境层（`LLM_PROVIDER_POLICY` / 支付区 / AppID）；SG Vultr 重部后 `eb7b258` 溯源不明自然消解 |
+| P0-4 | `/health` 双轨暴露 git_commit + deploy_track | 106 已有该机制（62cfa10 的 runtime.py），SG 重部时对齐——
+  溯源从此写进验收器 L0，不再靠手工比对 |
+
+### 12.2 P1——验收器跟上双轨设计
+
+| # | 动作 | 判据 / 备注 |
+|---|---|---|
+| P1-1 | `run.py` 双轨化 | manifest 声明两轨端点（cn=106 / overseas=api.genz.ltd），每轨各出一份读数，
+  报告标注轨名；消除「收工态永远只测 SG」的盲区 |
+| P1-2 | 新增 L7「两轨契约信封 diff」 | 同一组无授权请求打两轨，401/403 信封逐字比对——
+  本轮手工做的验证（§10.3 / §11.4）固化成自动检查 |
+| P1-3 | e2e 矩阵区域参数化 | wechat 假 code 只在境内轨有意义、stripe 只在海外轨；
+  夹具按轨选区，不再一份夹具跑两端 |
+| P1-4 | users/*（profile update / avatar）与 feedback/* 产品待办 | 两轨共缺（§11.1 订正后口径），
+  属产品侧补端点，不进验收器验收范围，改记 §2 待办追踪 |
+
+### 12.3 P2——卫生与长线
+
+| # | 动作 | 判据 / 备注 |
+|---|---|---|
+| P2-1 | tatha 上两轨 | 否则 `/v1/mbti` 在哪轨都 404、验收永远 FAIL/SKIP；
+  部署后 run.py L2/L3 的 mbti 两项预期转绿 |
+| P2-2 | e2e 账号规范化 | 统一走 CANARY/cloudtest 只读账号；106 夹具账号 `conformance106@zervi.test`
+  标记清理机制（cloudtest 段可清）；避免每轮 e2e 在两轨各留一个测试账号 |
+| P2-3 | `CANARY_PASSWORD` 入验收配置 | manifest 或本地 secret 文件（不提交），到位后补跑
+  `e2e-resume-stack.py --readonly` cloudtest 段 |
+| P2-4 | 读数例行化 | 每轮联调/收工双轨各出一份 run.py 读数快照进 PLAN 附录，
+  沿用 §9.8–9.12 的「各端快照」格式 |
+
+### 12.4 执行顺序与依赖
+
+```
+P0-1（修 ask，独立可先行）
+   └→ P0-2（ops 合 main）→ P0-3（tag + 双轨重部）→ P0-4（/health 溯源）
+P1-1 → P1-2 → P1-3（验收器三连，依赖 P0-3 完成后才有意义；P1-4 独立）
+P2-* 随 P0/P1 顺手带过，不单独占轮次
+```
+
+**验收口径（路线图完成后的 Definition of Done）**：
+1. 两轨 `/health` 报同一 git_commit（= release tag）；
+2. run.py 双轨各一份读数，L1/L4/L5 全绿，L7 契约 diff 零差异；
+3. 106 ask 200（境内 LLM 链通）、SG ask 200（海外链通）；
+4. `/v1/mbti` 两轨 200（tatha 上双轨）；
+5. 区域差异仅剩：LLM 优先序、支付区、AppID——且都在 manifest/env 里声明可查。

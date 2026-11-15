@@ -215,3 +215,10 @@ pickaxe 全历史零命中，口令从未入库，无需改写历史。详见 `P
 openai 优先、106 未配）；③ BrainNotConfigured（低）。定位判据见 `PLAN.md` §11.3。另：微信假 code 已从
 `appid missing` 进阶为 `invalid code`（106 已配 AppID）；夹具账号 `conformance106@zervi.test` 残留在 106；
 `CANARY_PASSWORD` 待提供后补跑只读 cloudtest 段。详见 `PLAN.md` §11。
+
+**v3.11（2026-11-15 08:27）**：Jason 复核订正三处——① §9.12 与前部「口令历史待强推」过时表述清除（以 §10.4 为准）；
+② §11.1 `users/profile update` 由「106 轨差」订正为**两轨共缺的产品待办**（SG 同样 404，同批还有
+users/avatar、feedback/*）；③ §11.3 ask 500 根因降为**候选未实锤**（需 llm-ops 值或后端堆栈打实）。
+新增 **§12 双轨化路线图**：P0 修 ask + ops 合 main + release tag 双轨重部 + /health 溯源；
+P1 run.py 双轨化 + L7 两轨契约 diff + e2e 区域参数化；P2 tatha 上双轨 + e2e 账号规范化。
+DoD：两轨 /health 同 commit、双轨读数全绿、L7 零差异、ask/mbti 两轨 200、区域差异只剩 env 声明项。
