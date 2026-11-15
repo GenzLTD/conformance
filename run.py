@@ -177,7 +177,7 @@ def _parse_health(body: str) -> dict:
 
 
 def layer0_tracks() -> dict[str, dict]:
-    """双轨 /health：同 git_commit + 区域期望字段（P1-1 / DoD-1 / DoD-5）。"""
+    """双轨 /health：同 looma_sha + 区域期望字段（P1-1 / DoD-1 / DoD-5；v3.15）。"""
     tracks_cfg = MANIFEST.get("tracks")
     if not tracks_cfg:
         add("L0", "双轨 /health", "manifest.tracks", "未配置", "SKIP")
@@ -197,8 +197,9 @@ def layer0_tracks() -> dict[str, dict]:
         if st != 200 or not h:
             add("L0", f"{label} /health", "200 + JSON", f"{st}", "FAIL", base)
             continue
-        add("L0", f"{label} /health", "200", f"{st} commit={(h.get('git_commit') or '')[:12]}…",
-            "PASS", base)
+        tip = (h.get("looma_sha") or "")[:12]
+        add("L0", f"{label} /health", "200",
+            f"{st} looma_sha={tip}… kind={h.get('looma_sha_kind')}", "PASS", base)
         for ek, ev in (t.get("expect") or {}).items():
             actual = h.get(ek)
             add("L0", f"{label} 区域.{ek}", str(ev), str(actual),
@@ -207,7 +208,7 @@ def layer0_tracks() -> dict[str, dict]:
 
     cn_h, ov_h = healths.get("cn") or {}, healths.get("overseas") or {}
     if cn_h and ov_h:
-        same_keys = tracks_cfg.get("same_keys") or ["git_commit"]
+        same_keys = tracks_cfg.get("same_keys") or ["looma_sha"]
         for k in same_keys:
             a, b = cn_h.get(k), ov_h.get(k)
             add("L0", f"双轨同源.{k}", "两轨相等", f"cn={a!r} overseas={b!r}",

@@ -1533,7 +1533,9 @@ P2-* 随 P0/P1 顺手带过，不单独占轮次
 ```
 
 **验收口径（路线图完成后的 Definition of Done）**：
-1. 两轨 `/health` 报同一 git_commit（= release tag）；
+1. 两轨 `/health` 报同一 **`looma_sha`**（= join PIN / CN deploy tip 对齐后的业务同源键）；  
+   各轨 **`git_commit` 允许分叉**（CN=looma tip，SG=`stack_sha`/Vultr tip），并列入 `region_keys`；  
+   可选：`looma_sha_kind` 按轨 expect（`deploy_tip` / `join_pin`）。
 2. run.py 双轨各一份读数，L1/L4/L5 全绿，L7 契约 diff 零差异；
 3. 106 ask 200（境内 LLM 链通）、SG ask 200（海外链通）；
 4. `/v1/mbti` 两轨 200（tatha 上双轨）；
@@ -1665,6 +1667,53 @@ PASS — 33 通过 / 0 警告 / 0 不可验证 / 1 跳过 / 0 失败
 DoD-4 `/v1/mbti` 仍未达（P2-1 tatha）。P1-1/P1-2 关闭；P1-3 / P2-* 下一轮。
 
 **v3.14 补记**：central_brain.py 空串陷阱补丁已提交 `d24712a` 推 `origin/unify/dual-track-stack`
-（本机 HEAD 此分支 = 381042d）。⚠️ **现网漂移预警**：SG bind-mount 热修后现网代码 =
+（本机 HEAD 此分支 = 381042d）。~~⚠️ **现网漂移预警**：SG bind-mount 热修后现网代码 =
 `381042d + d24712a 补丁` ≠ tag `stack-v0.1.18`——下一笔 tag（顺延 v0.1.19）让 SG 重部归位后，
-L0 双轨同源读数才能再次全绿；106 走 deepseek 主路不受该陷阱影响，暂无需动。main 的合并仍走 PR #54。
+L0 双轨同源读数才能再次全绿~~。**已关闭（v3.15）**：SG 现网已在 `a536904f2` / tag `stack-v0.1.19`；
+旧「重部后 L0 两轨同 `git_commit` 才全绿」期望按 §12.8 **作废**（同源键改钉 `looma_sha`，
+`git_commit` 允许分叉）。106 走 deepseek 主路不受该陷阱影响。main 的合并仍走 PR #54。
+
+## 12.8 同源键改钉 looma_sha（v3.15，2026-11-15）
+
+**触发**：Dell 双轨复跑 L7 PASS；L0 仅 `same_keys.git_commit` FAIL
+（cn=`d35ccbb…` vs overseas=`a536904…`）。Vultr `del_kv GIT_COMMIT` 后
+`git_commit` 正确反映本轨 tip，不再适合做双轨同源键。
+
+**准则变更**：
+- `manifest.tracks.same_keys`：`git_commit` → `looma_sha`
+- `git_commit` 迁入 `region_keys`
+- 可选 `expect.looma_sha_kind`：cn=`deploy_tip` / overseas=`join_pin`
+
+### Runner gates（合入本准则后）
+
+本仓尚无 `.github/workflows`；下列为 **`run.py` 本机/工作站 Runner 门禁**，
+**不是** GitHub Actions CI。GitHub Actions CI DoD **仍开放**（待补 workflow 后另立）。
+
+| Gate | 判据 | 失败含义 |
+|---|---|---|
+| G1 L0 same_keys | `looma_sha` 两轨相等且非空 | join PIN 与 CN tip 失对齐，或 PIN 未刷新 |
+| G2 L0 expect | `deploy_track` / `llm_provider` / `qcc` /（可选）`looma_sha_kind` | 区域 env 漂移 |
+| G3 L0 region | `git_commit` 差分 **不**计 FAIL（在 region_keys） | — |
+| G4 L7 | 契约信封逐字同 | 契约回归 |
+| G5 默认回退 | `run.py` fallback `same_keys` 默认 = `["looma_sha"]` | 防旧默认误伤 |
+
+**非 gate**：两轨 `git_commit` 相等（v3.14 口径作废）。
+
+### SG deploy 前置（跑绿 L0 之前）
+
+1. Vultr join PIN（`contracts/looma-join.PIN.json` / `LOOMA_SHA`）已指向目标 `looma_sha`
+2. 最近一次成功 Deploy 已执行 `del_kv GIT_COMMIT`（无 `.env` 残留压过 tip 文件）
+3. SG `/health`：`deploy_track=vultr` ∧ `looma_sha_kind=join_pin` ∧ `git_commit==stack_sha` ∧ `vultr_tag=stack-v*`
+4. CN `/health`：`deploy_track=looma` ∧ `looma_sha_kind=deploy_tip` ∧ `looma_sha==git_commit`
+5. **两轨 `looma_sha` 字符串相等** 后再跑 `run.py --only L0,L7`
+
+### Rollback 口径
+
+| 场景 | 动作 | 验收 |
+|---|---|---|
+| SG 新 stack 红 | Vultr `rollback-release.sh` → 上一 `VULTR_TAG`/`STACK_SHA`；**回滚后 wait_health，不跑失败 release SMOKE**（见 Vultr PR #82） | `/health.vultr_tag` 回到旧 tag；`git_commit==stack_sha`；`looma_sha` 仍为 PIN（通常不变） |
+| join PIN 误刷 | 恢复 PIN 文件至上一已知好 SHA → 再 Deploy / 热写 `LOOMA_SHA` | L0 `same_keys.looma_sha` 恢复与 CN 对齐或显式记录「有意分叉窗口」 |
+| CN tip 回退 | 106 走 orch/HANDOFF 释放 kit；**勿**从 looma `main` 盲触发 | CN `looma_sha==git_commit`；再比 SG PIN |
+| 准则误合（本 PR） | revert conformance manifest/run.py 至 v3.14 | 仅当 jun 裁定「仍要强制同 git_commit」——与 del_kv 语义冲突，需书面例外 |
+
+**硬边界**：rollback **不**把 SG `git_commit` 改成 CN tip；**不**把 CN `looma_sha_kind` 改成 `join_pin`。
