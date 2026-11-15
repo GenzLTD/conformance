@@ -197,7 +197,7 @@ def layer0_tracks() -> dict[str, dict]:
         if st != 200 or not h:
             add("L0", f"{label} /health", "200 + JSON", f"{st}", "FAIL", base)
             continue
-        tip = (h.get("looma_sha") or h.get("git_commit") or "")[:12]
+        tip = (h.get("looma_sha") or "")[:12]
         add("L0", f"{label} /health", "200",
             f"{st} looma_sha={tip}… kind={h.get('looma_sha_kind')}", "PASS", base)
         for ek, ev in (t.get("expect") or {}).items():

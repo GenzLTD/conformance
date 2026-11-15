@@ -1667,9 +1667,11 @@ PASS — 33 通过 / 0 警告 / 0 不可验证 / 1 跳过 / 0 失败
 DoD-4 `/v1/mbti` 仍未达（P2-1 tatha）。P1-1/P1-2 关闭；P1-3 / P2-* 下一轮。
 
 **v3.14 补记**：central_brain.py 空串陷阱补丁已提交 `d24712a` 推 `origin/unify/dual-track-stack`
-（本机 HEAD 此分支 = 381042d）。⚠️ **现网漂移预警**：SG bind-mount 热修后现网代码 =
+（本机 HEAD 此分支 = 381042d）。~~⚠️ **现网漂移预警**：SG bind-mount 热修后现网代码 =
 `381042d + d24712a 补丁` ≠ tag `stack-v0.1.18`——下一笔 tag（顺延 v0.1.19）让 SG 重部归位后，
-L0 双轨同源读数才能再次全绿；106 走 deepseek 主路不受该陷阱影响，暂无需动。main 的合并仍走 PR #54。
+L0 双轨同源读数才能再次全绿~~。**已关闭（v3.15）**：SG 现网已在 `a536904f2` / tag `stack-v0.1.19`；
+旧「重部后 L0 两轨同 `git_commit` 才全绿」期望按 §12.8 **作废**（同源键改钉 `looma_sha`，
+`git_commit` 允许分叉）。106 走 deepseek 主路不受该陷阱影响。main 的合并仍走 PR #54。
 
 ## 12.8 同源键改钉 looma_sha（v3.15，2026-11-15）
 
@@ -1682,7 +1684,10 @@ L0 双轨同源读数才能再次全绿；106 走 deepseek 主路不受该陷阱
 - `git_commit` 迁入 `region_keys`
 - 可选 `expect.looma_sha_kind`：cn=`deploy_tip` / overseas=`join_pin`
 
-### CI gates（合入本准则后）
+### Runner gates（合入本准则后）
+
+本仓尚无 `.github/workflows`；下列为 **`run.py` 本机/工作站 Runner 门禁**，
+**不是** GitHub Actions CI。GitHub Actions CI DoD **仍开放**（待补 workflow 后另立）。
 
 | Gate | 判据 | 失败含义 |
 |---|---|---|
