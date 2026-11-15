@@ -231,3 +231,11 @@ DoD：两轨 /health 同 commit、双轨读数全绿、L7 零差异、ask/mbti �
 → 打 tag → 106 用 release kit、SG 用 compose（先 re-clone/rsync 修 .git）各部一次；
 ④ 统一的是 git SHA + `/health.git_commit`，运行时形态（Docker vs systemd）与 env（两轨各自维护，
 WeChat AppID 相同别误并）不求统一。详见 `PLAN.md` §12.5 / §11.3(v3.12)。
+
+**v3.13（2026-11-15 08:52）**：**双轨统一落地 ✅**——tag `stack-v0.1.18`（commit 381042d，annotated，
+ls-remote 实测在 GitHub），两轨 `/health.git_commit` 相同；验收只余区域差（deploy_track / llm 优先序 /
+QCC）。**ask 500 真根因实锤并反转 §11.3 排序**：BrainNotConfigured（106 thomas-core 停 35f0465 缺
+src.agents），非 LLM 层——日志 `All LLM providers unavailable` 是依赖探测输出，与故障不同因；
+core 对齐同 SHA + 重启后 `/v1/ask` 200。合流完整性 cherry 实测：feat 8 笔全进、llm 2 笔重做 SHA 进入，
+ops 余 4 笔未合（8fecabe auth 种子需评估）。遗留：PR #54 待合、run.py 双轨化（P1-1/P1-2）、tatha（P2-1）、
+SG ask 授权链路补打点。详见 `PLAN.md` §12.6。

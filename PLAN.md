@@ -1581,3 +1581,39 @@ SG 用 compose/bind-mount（先修好 .git）各部一次 → 验收只允许区
 
 **§12.1 修订对照**：P0-2 改为「合流 feat(8)+ops(6) → main（处理 gitignore 同族冲突）」；
 P0-3 的 tag 基线从「main 42827a2」改为「合流后的新 main」；P0-1 判据补日志实锤（见 §11.3 v3.12）。
+
+### 12.6 双轨统一落地与验收（v3.13，2026-11-15 08:52）✅
+
+**版本锚定（可溯源，本机实测远端存在）**：tag `stack-v0.1.18` → commit `381042d`
+（annotated tag 对象 `1e08628`，`ls-remote` 实测在 GitHub；两轨 `/health.git_commit` 相同）。
+PR #54 仍 OPEN（仓库策略拦自动合 main），**部署已直接从 tag 完成**——`eb7b258` 孤儿 SHA 问题随重部消解。
+
+**验收读数（只允许区域差）**：
+
+| 维度 | 106 | SG | 判定 |
+|---|---|---|---|
+| git_commit | `381042d…` | `381042d…` | ✅ 同源（DoD-1） |
+| deploy_track | looma | vultr | 区域差 ✅ |
+| llm | deepseek→ollama | openai→ollama | 区域差 ✅ |
+| qcc | true | false | 区域差 ✅ |
+| vultr_tag / stack_sha | null | stack-v0.1.18 / 同 SHA | —— |
+
+**ask 500 真根因（v3.13 实锤，反转 §11.3 排序）**：**BrainNotConfigured**——106 的 thomas-core
+停在 `35f0465`，缺 `src.agents` → `get_brain()` 缺省惰性 import 失败。§11.3 里标「低」的候选 3
+才是真根因；日志 `All LLM providers unavailable` 是依赖探测输出，与 ask 500 **不构成同一因果**。
+**教训：日志线索与故障归因之间必须做因果验证**（该日志指向候选 1，把排查方向带偏了一轮）。
+修复：core 对齐到同 SHA + 重启 → `POST /v1/ask` **200**（需先 consent/grant `ask_rag`）。
+
+**合流完整性（本机 cherry 实测）**：feat 8 笔全进（含 857e870、微信账本）；llm 两笔以重做 SHA 进入
+（`20953d1`=b06e03f 内容、`381042d`=bb0e5c6 等价）；ops 余 4 笔未合——`8fecabe`（开发态微信登录
+回种子账号）**可能仍缺、需评估**；gitignore 两笔已被 main `42827a2` 同族修复覆盖；`59fb236` 为文档。
+
+**DoD 对照（§12.4）**：DoD-1 同 commit ✅；DoD-3 106 ask 200 ✅（SG ask 授权链路待打）；
+DoD-5 区域差异仅剩 LLM/支付/QCC ✅；DoD-2（run.py 双轨读数）与 DoD-4（mbti 200）未达——
+验收表本轮为手工打点，run.py 双轨化（P1-1/P1-2）与 tatha（P2-1）仍是下一轮主体。
+
+**新增待办**：
+1. PR #54 合入后关闭 feat/ops 两条旧分支，避免下次 fetch 再出分叉歧义；
+2. ops 余 4 笔评估：`8fecabe`（auth 种子）是否补进 main；
+3. SG 侧 ask 授权链路（consent/grant 后 200）补一轮打点；
+4. run.py 双轨化 P1-1/P1-2 落地后，验收表由手工打点改为自动出数。
