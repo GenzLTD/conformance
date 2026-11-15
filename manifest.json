@@ -112,5 +112,56 @@
   "looma": {
     "health": "http://127.0.0.1:5200/health",
     "expect_service": "looma-backend"
+  },
+  "tracks": {
+    "cn": {
+      "id": "cn",
+      "label": "境内轨",
+      "base": "http://106.52.73.17",
+      "expect": {
+        "deploy_track": "looma",
+        "llm_provider": "deepseek",
+        "qcc_configured": true
+      }
+    },
+    "overseas": {
+      "id": "overseas",
+      "label": "海外轨",
+      "base": "https://api.genz.ltd",
+      "expect": {
+        "deploy_track": "vultr",
+        "llm_provider": "openai",
+        "qcc_configured": false
+      }
+    },
+    "same_keys": ["git_commit", "service", "status", "version", "llm_configured"],
+    "region_keys": [
+      "deploy_track",
+      "llm_provider",
+      "llm_provider_order",
+      "qcc_configured",
+      "vultr_tag",
+      "stack_sha",
+      "looma_sha",
+      "looma_sha_kind",
+      "providers_configured"
+    ],
+    "contract_probes": [
+      {
+        "id": "auth_profile_unauth",
+        "method": "GET",
+        "path": "/v1/auth/profile",
+        "expect_status": 401,
+        "envelope_keys": ["error", "message"]
+      },
+      {
+        "id": "ask_unauth",
+        "method": "POST",
+        "path": "/v1/ask",
+        "body": {"query": "conformance-dual-probe", "ask_mode": "chat"},
+        "expect_status": 403,
+        "envelope_keys": ["error", "message", "required_scope", "action"]
+      }
+    ]
   }
 }

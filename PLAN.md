@@ -1617,3 +1617,54 @@ DoD-5 区域差异仅剩 LLM/支付/QCC ✅；DoD-2（run.py 双轨读数）与 
 2. ops 余 4 笔评估：`8fecabe`（auth 种子）是否补进 main；
 3. SG 侧 ask 授权链路（consent/grant 后 200）补一轮打点；
 4. run.py 双轨化 P1-1/P1-2 落地后，验收表由手工打点改为自动出数。
+
+---
+
+## 12.7 双轨验收器落地与首轮读数（v3.14，2026-11-15 09:08）✅
+
+### 12.7 P1-1/P1-2 落地与双轨首轮验收（v3.14，2026-11-15 09:11）
+
+**P1-1 / P1-2 已落地**（`conformance/`）：
+- `manifest.json` 新增 `tracks`：`cn=http://106.52.73.17` / `overseas=https://api.genz.ltd`，
+  声明 `expect`（deploy_track / llm_provider / qcc）、`same_keys`、`region_keys`、`contract_probes`；
+- `run.py`：L0 增 `layer0_tracks()`（双轨 /health 同源 + 区域期望 + 非 region 差分 WARN）；
+  新增 **L7** `layer7()`（无授权 profile 401 / ask 403 信封逐字比对）；默认 `--only` 含 L7。
+
+**首轮读数**（收工态，`python3 run.py --only L0,L1,L5,L7`）：
+
+```
+PASS — 33 通过 / 0 警告 / 0 不可验证 / 1 跳过 / 0 失败
+```
+
+| 层 | 结果 |
+|---|---|
+| L0 双轨同源 `git_commit` | ✅ 两轨 = `381042d…`（DoD-1） |
+| L0 区域期望 | ✅ cn=looma/deepseek/qcc=true；overseas=vultr/openai/qcc=false（DoD-5） |
+| L0 非 region 差分 | ✅ 0 条意外差 |
+| L1 三端入口 | ✅ 全等 `https://api.genz.ltd` |
+| L5 收工守卫 | ✅ exit=0 |
+| L7 auth/profile 未授权 | ✅ 两轨 401 信封逐字相同 |
+| L7 ask 未授权 | ✅ 两轨 403 `consent_required`/`ask_rag`/`grant_consent` 逐字相同 |
+
+**DoD-3 ask 打点**（SSH 本机 :5200，consent/grant `ask_rag` 后）：
+
+| 轨 | HTTP | 内容 |
+|---|---|---|
+| 106 | **200** | `intent=rag`，PlanetX 导航员正常回答 ✅ |
+| SG | **200** | HTTP 通；内容层曾降级，根因链已钉死（见下） |
+
+**SG 内容层根因链**（本轮排障）：
+1. `OPENAI_BASE_URL` 空 → `Invalid URL '/chat/completions'`（`config.get` 空串不兜底）；
+2. 补 base 后 `OPENAI_MODEL` 空 → 400 Bad Request（同一空串陷阱）；
+3. 补 `gpt-4o-mini` 后 → **429 Too Many Requests**（密钥侧限流/配额，非代码）。
+处置：SG `.env` 写入 `OPENAI_BASE_URL` + `OPENAI_MODEL=gpt-4o-mini` 并 recreate；
+`central_brain.py` 两处改为 `or` 兜底（本机 `looma-zervi-dev` + SG bind-mount 热修）。
+**未关项**：SG OpenAI 429 需换额/换钥后才能内容通；与双轨代码同源无关。
+
+⇒ DoD-1 / DoD-2（L1+L7）/ DoD-5 ✅；DoD-3 HTTP 两轨 200、106 内容通、SG 卡在上游 429；
+DoD-4 `/v1/mbti` 仍未达（P2-1 tatha）。P1-1/P1-2 关闭；P1-3 / P2-* 下一轮。
+
+**v3.14 补记**：central_brain.py 空串陷阱补丁已提交 `d24712a` 推 `origin/unify/dual-track-stack`
+（本机 HEAD 此分支 = 381042d）。⚠️ **现网漂移预警**：SG bind-mount 热修后现网代码 =
+`381042d + d24712a 补丁` ≠ tag `stack-v0.1.18`——下一笔 tag（顺延 v0.1.19）让 SG 重部归位后，
+L0 双轨同源读数才能再次全绿；106 走 deepseek 主路不受该陷阱影响，暂无需动。main 的合并仍走 PR #54。

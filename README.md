@@ -239,3 +239,10 @@ src.agents），非 LLM 层——日志 `All LLM providers unavailable` 是依�
 core 对齐同 SHA + 重启后 `/v1/ask` 200。合流完整性 cherry 实测：feat 8 笔全进、llm 2 笔重做 SHA 进入，
 ops 余 4 笔未合（8fecabe auth 种子需评估）。遗留：PR #54 待合、run.py 双轨化（P1-1/P1-2）、tatha（P2-1）、
 SG ask 授权链路补打点。详见 `PLAN.md` §12.6。
+
+**v3.14（2026-11-15 09:11）**：**双轨验证首轮 PASS 33/0/0/1/0**（`run.py --only L0,L1,L5,L7`）。
+P1-1/P1-2 关闭：`manifest.tracks`（cn/overseas + expect/region_keys/contract_probes）+ L0 双轨 health
+同源检查 + L7 两轨契约信封 diff。DoD-1/2/5 ✅；DoD-3 两轨 HTTP 200（106 内容通，SG 卡 OpenAI 429
+——上游配额非代码）；DoD-4 仍缺 tatha。SG 排障链钉死：OPENAI_BASE_URL 空 → OPENAI_MODEL 空（同族
+空串陷阱，central_brain 两处 `or` 兜底 = `d24712a` 已推 unify/dual-track-stack）→ 429 上游。
+⚠️ 现网漂移：SG = 381042d+补丁 ≠ tag，下笔 tag（v0.1.19）重部归位。详见 `PLAN.md` §12.7。

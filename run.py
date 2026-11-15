@@ -6,16 +6,18 @@
 因此结果可重复、可进 CI；任何 FAIL 直接以退出码 1 结束。
 
 层定义
-  L0 环境前提：网关存活、en0 与入口地址一致、识别 :5200 是否为桩
+  L0 环境前提：网关存活、en0 与入口地址一致、识别 :5200 是否为桩；
+     若 manifest 声明 tracks，另做双轨 /health 同源 + 区域期望（P1-1）
   L1 入口一致：4 个配置落点提取 origin，必须两两相等且落在白名单（LAN / 生产）
   L2 调用面覆盖：每端源码声明的 /v1/* 逐个探测，命中桩或 404 即 FAIL（假成功）
   L3 共用路径：被 ≥2 端引用的路径必须是网关显式注册路由，不能是桩
   L4 鉴权契约：无 token / 有效 token / 坏 token 三态与错误信封形状
   L5 端内守卫：小程序 config.test.ts 在联调态应红、收工态应绿（模式自适应）
+  L7 两轨契约信封 diff：同一组无授权请求打两轨，401/403 信封逐字比对（P1-2）
 
 用法
-  python3 run.py                 # 全量
-  python3 run.py --only L1,L2    # 指定层
+  python3 run.py                 # 全量（含 L7，若 manifest 有 tracks）
+  python3 run.py --only L0,L7    # 只跑双轨 health + 契约 diff
   python3 run.py --record        # 用本次结果覆盖 baseline.json
   python3 run.py --purge         # 结束后删除夹具账号（默认保留以便复用）
 """
@@ -166,6 +168,64 @@ def _entry_origins() -> list[tuple[str, str | None]]:
     return out
 
 
+def _parse_health(body: str) -> dict:
+    try:
+        j = json.loads(body)
+        return j if isinstance(j, dict) else {}
+    except Exception:
+        return {}
+
+
+def layer0_tracks() -> dict[str, dict]:
+    """双轨 /health：同 git_commit + 区域期望字段（P1-1 / DoD-1 / DoD-5）。"""
+    tracks_cfg = MANIFEST.get("tracks")
+    if not tracks_cfg:
+        add("L0", "双轨 /health", "manifest.tracks", "未配置", "SKIP")
+        return {}
+
+    healths: dict[str, dict] = {}
+    for key in ("cn", "overseas"):
+        t = tracks_cfg.get(key)
+        if not t:
+            add("L0", f"双轨 {key}", "已声明", "manifest 缺该轨", "FAIL")
+            continue
+        base = t["base"].rstrip("/")
+        st, body, _ = http(base + "/health", timeout=12)
+        h = _parse_health(body) if st == 200 else {}
+        healths[key] = h
+        label = t.get("label", key)
+        if st != 200 or not h:
+            add("L0", f"{label} /health", "200 + JSON", f"{st}", "FAIL", base)
+            continue
+        add("L0", f"{label} /health", "200", f"{st} commit={(h.get('git_commit') or '')[:12]}…",
+            "PASS", base)
+        for ek, ev in (t.get("expect") or {}).items():
+            actual = h.get(ek)
+            add("L0", f"{label} 区域.{ek}", str(ev), str(actual),
+                "PASS" if actual == ev else "FAIL",
+                "区域配置差" if actual == ev else "与 manifest.tracks.expect 不符")
+
+    cn_h, ov_h = healths.get("cn") or {}, healths.get("overseas") or {}
+    if cn_h and ov_h:
+        same_keys = tracks_cfg.get("same_keys") or ["git_commit"]
+        for k in same_keys:
+            a, b = cn_h.get(k), ov_h.get(k)
+            add("L0", f"双轨同源.{k}", "两轨相等", f"cn={a!r} overseas={b!r}",
+                "PASS" if a == b and a is not None else "FAIL")
+        region_keys = tracks_cfg.get("region_keys") or []
+        unexpected = []
+        for k in sorted(set(cn_h) | set(ov_h)):
+            if k in same_keys or k in region_keys:
+                continue
+            if cn_h.get(k) != ov_h.get(k):
+                unexpected.append(k)
+        add("L0", "双轨差异仅区域键", "非 region_keys 无差分",
+            "0 条意外差" if not unexpected else f"{len(unexpected)} 条：{unexpected}",
+            "PASS" if not unexpected else "WARN",
+            "region_keys=" + ",".join(region_keys[:6]) + ("…" if len(region_keys) > 6 else ""))
+    return healths
+
+
 def layer0(prod: bool = False, prod_origin: str | None = None) -> None:
     if prod:
         # 收工态（三端已回生产入口）：本机栈可不启动，L0 改为只读探测生产入口。
@@ -176,6 +236,8 @@ def layer0(prod: bool = False, prod_origin: str | None = None) -> None:
             add("L0", "生产入口 /health", "200", "(取不到统一入口)", "SKIP", "各端入口不一致")
         add("L0", "本机 gateway/en0/fallback/looma", "—", "SKIP", "SKIP",
             "生产态下本机栈可不启动；联调态复跑可得全量 L0")
+        # 双轨始终只读探测（不写库），收工态也跑
+        layer0_tracks()
         return
 
     st, body, _ = http("/health")
@@ -216,6 +278,10 @@ def layer0(prod: bool = False, prod_origin: str | None = None) -> None:
         up = False
     add("L0", "pgvector :5433", "参考信息（当前无消费方）", "在听" if up else "无进程", "PASS",
         "looma 代码中 pgvector 仅 config 声明，无调用点；诗词检索实测 backend=sqlite")
+
+    # 联调态也可选跑双轨（只读），便于对照生产
+    if MANIFEST.get("tracks"):
+        layer0_tracks()
 
 
 def layer1() -> list[tuple[str, str]]:
@@ -486,6 +552,54 @@ def layer5() -> None:
             "PASS" if r.returncode == 0 else "FAIL")
 
 
+def _envelope_slice(body: str, keys: list[str]) -> dict:
+    try:
+        j = json.loads(body)
+    except Exception:
+        return {"__raw__": body[:160]}
+    if not isinstance(j, dict):
+        return {"__raw__": body[:160]}
+    return {k: j.get(k) for k in keys}
+
+
+def layer7() -> None:
+    """两轨契约信封 diff（P1-2 / DoD-2）：无授权请求，401/403 信封逐字比对。"""
+    tracks_cfg = MANIFEST.get("tracks")
+    if not tracks_cfg:
+        add("L7", "两轨契约 diff", "manifest.tracks", "未配置", "SKIP")
+        return
+    cn = tracks_cfg.get("cn") or {}
+    ov = tracks_cfg.get("overseas") or {}
+    if not cn.get("base") or not ov.get("base"):
+        add("L7", "两轨契约 diff", "cn+overseas base", "缺轨声明", "FAIL")
+        return
+
+    probes = tracks_cfg.get("contract_probes") or []
+    if not probes:
+        add("L7", "两轨契约 diff", "已声明 probes", "contract_probes 空", "SKIP")
+        return
+
+    for probe in probes:
+        pid = probe.get("id", probe.get("path", "?"))
+        method = probe.get("method", "GET")
+        path = probe["path"]
+        expect_st = int(probe.get("expect_status", 401))
+        keys = list(probe.get("envelope_keys") or ["error", "message"])
+        body = probe.get("body")
+        results = {}
+        for tkey, tcfg in (("cn", cn), ("overseas", ov)):
+            url = tcfg["base"].rstrip("/") + path
+            st, raw, _ = http(url, method=method, body=body, timeout=12)
+            results[tkey] = (st, _envelope_slice(raw, keys))
+            add("L7", f"{pid}@{tkey}", f"{expect_st}+信封", f"{st} {results[tkey][1]}",
+                "PASS" if st == expect_st else "FAIL", tcfg["base"])
+        (st_a, env_a), (st_b, env_b) = results["cn"], results["overseas"]
+        same = st_a == st_b == expect_st and env_a == env_b
+        add("L7", f"{pid} 两轨信封相等", "逐字相同",
+            "相等" if same else f"cn={env_a} | overseas={env_b}",
+            "PASS" if same else "FAIL")
+
+
 # ── 报告 ────────────────────────────────────────────────────────────────────
 
 
@@ -526,7 +640,7 @@ def report(mode: str, strict: bool = False) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--only", default="L0,L1,L2,L3,L4,L5,L6")
+    ap.add_argument("--only", default="L0,L1,L2,L3,L4,L5,L6,L7")
     ap.add_argument("--record", action="store_true", help="用本次探测结果覆盖 baseline.json")
     ap.add_argument("--purge", action="store_true", help="结束后删除夹具账号")
     ap.add_argument("--strict", action="store_true", help="把 UNVERIFIED（落桩）也视为失败，用于真 looma 就绪后")
@@ -563,8 +677,12 @@ def main() -> int:
             layer6(token)
     if "L5" in want:
         layer5()
+    if "L7" in want:
+        layer7()
 
     mode = "联调态" if origin == MANIFEST["gateway"] else "非联调态"
+    if MANIFEST.get("tracks") and ("L0" in want or "L7" in want):
+        mode = f"{mode}+双轨"
     rc = report(mode, strict=args.strict)
 
     if args.purge and token:
