@@ -27,7 +27,7 @@
 环境变量（manifest 内以 ${VAR:-默认值} 引用）
   CONFORMANCE_MANIFEST        覆盖 manifest 路径（等价 --manifest）
   CONFORMANCE_CN_BASE         大陆轨地址（默认 http://106.52.73.17）
-  CONFORMANCE_OVERSEAS_BASE   海外轨地址（默认 https://api.genz.ltd）
+  CONFORMANCE_OVERSEAS_BASE   海外轨地址（默认 https://api.szbolent.com）
   CONFORMANCE_GATEWAY         本机联调网关（默认 http://192.168.3.96:3333）
   CONFORMANCE_LOOMA_HEALTH    looma /health（默认 http://127.0.0.1:5200/health）
 """

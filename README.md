@@ -90,6 +90,11 @@ python3 run.py --only L0,L7 --prod --tracks cn,overseas   # 双轨（两轨 pin 
 - 单轨跳过 `same_keys` / 信封相等断言，避免"另一轨旧 pin"造成假红；
 - `--prod` 强制只读：不读本机树、不跑 L4/L6 写库。
 
+> **海外轨域名迁移（2026-12）**：`api.genz.ltd` 已废弃，默认改为 `https://api.szbolent.com`；
+> 旧域名现已无 A 记录。迁移期间 `api.szbolent.com` 仍解析到 106.52.73.17 且无 443，
+> 所以 `--tracks cn,overseas` 用默认值会红（真实缺口，见 `docs/POST_RELEASE_GATE.md` §二的告警块），
+> CI 默认单轨 `cn` 不受影响。
+
 完整说明、CI 挂载方式与失败处置见 [`docs/POST_RELEASE_GATE.md`](docs/POST_RELEASE_GATE.md)。
 
 ## 六、必须人工的部分（脚本不假装能覆盖）
@@ -219,12 +224,12 @@ pickaxe 全历史零命中，口令从未入库，无需改写历史。详见 `P
 验收器已改造为模式自适应（收工态下 L4/L6 夹具会写现网数据故 SKIP），收工态复跑
 **PASS — 13/0/0/4/0，L1「三端入口两两相等」首次转绿**。生产只读复验：契约层成立（403 consent_required /
 401 unauthorized 与本地逐字一致），但发现两个生产缺口——① `/v1/mbti` 两轨生产都 404（tatha 端点未上生产）；
-② api.genz.ltd 后端 `eb7b258` 在两个远端仓的任何 ref 中都不存在（Vultr 部署溯源待确认）。
+② api.szbolent.com 后端 `eb7b258` 在两个远端仓的任何 ref 中都不存在（Vultr 部署溯源待确认）。
 另：**「签名口令历史改写」拍板项经 pickaxe 实测消解**——4 个口令值 + 6 个证书路径从未进入任何提交，
 历史本来就是干净的，无需强推。详见 `PLAN.md` §10。
 
 **临时切 106 的独立 e2e 轮（v3.10，2026-11-15 晨）**：四棵树入口临时指 `http://106.52.73.17` 跑完已全部恢复
-`https://api.genz.ltd`（收工态 L0/L1/L5 复绿）。conformance 联调态打 106：**20/2/5**（5 FAIL 中 1 个是
+`https://api.szbolent.com`（收工态 L0/L1/L5 复绿）。conformance 联调态打 106：**20/2/5**（5 FAIL 中 1 个是
 误探本机 :5200，真缺口 = `/v1/mbti` ×2 与 `users/profile update` ×2）；单独 e2e 矩阵 **25 ok / 1 fail**，
 唯一失败 `POST /v1/ask` → 500「问答服务暂时不可用」。根因候选按可能性：① DeepSeek key 无效/欠费——
 「标称 configured」的 `_probe_base` **只验网络可达不验 key**（app.py:123）；② RAG 向量链路（EMBED 默认

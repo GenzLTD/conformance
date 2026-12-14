@@ -30,12 +30,24 @@ L0/L7 的共同点：**输入只有 URL，输出只有 PASS/FAIL**。这正是"�
 
 1. **地址从环境变量来**，不要改 `manifest.json`：
    - `CONFORMANCE_CN_BASE`（默认 `http://106.52.73.17`）
-   - `CONFORMANCE_OVERSEAS_BASE`（默认 `https://api.genz.ltd`）
+   - `CONFORMANCE_OVERSEAS_BASE`（默认 `https://api.szbolent.com`）
    - `CONFORMANCE_MANIFEST` 可指向另一份 manifest（等价 `--manifest`）
+   - 海外轨域名已于 2026-12 迁移：**`api.genz.ltd` 废弃 → `api.szbolent.com`**（旧域名已无 A 记录，本仓文档中的历史记录已统一改写为新域名）。
 2. **单轨还是双轨**：
    - `--tracks cn`：只验 106。**106 单独发布时用这个**——SG 可能还钉在旧版本，`same_keys` 会红，但那是预期，不是缺陷。
    - `--tracks cn,overseas`：双轨发布 / 两轨 pin 已对齐时用；此时 `looma_sha` 必须相等，L7 信封必须逐字相等。
 3. **只用只读模式**：`--prod --only L0,L7`。`--prod` 会跳过读取本机树，也不会跑 L4/L6。
+
+> ⚠️ **海外轨默认地址当前还不能验收（2026-12-14 实测，务必先读）**
+> - `api.szbolent.com` 的 A 记录指向 **106.52.73.17**（与 `szbolent.com` 同一台，即境内轨）；
+> - 该机 nginx 只声明了 `server_name szbolent.com www.szbolent.com`，带 `Host: api.szbolent.com` 落到默认站点 → `302`；
+> - 该机未监听 443，`https://api.szbolent.com` 连接被重置（curl 35）；
+> - 旧域名 `api.genz.ltd` 已无 A 记录；SG 节点 `139.180.184.25` 在本机网络不可达（超时）。
+>
+> 因此 `--tracks cn,overseas` 用默认值**必然红**（这是真实缺口，不是门禁 bug）。要让它可用，需在 SG 节点：
+> ①加 `server_name api.szbolent.com` + 证书（或把 A 记录指向 SG），②确认 `/health` 返回 SG 的 `deploy_track=vultr` 口径，
+> ③再用 `CONFORMANCE_OVERSEAS_BASE=https://api.szbolent.com --tracks cn,overseas` 复跑。
+> 过渡期 CI 用默认单轨 `cn`，完全不受影响。
 
 ---
 
@@ -81,7 +93,7 @@ python3 run.py --only L0,L7 --prod --tracks cn
 
 - 输入 `conformance_gate`（默认 `true`）：关掉就完全跳过；
 - 输入 `conformance_tracks`（`cn` / `both`，默认 `cn`）：106 发布用 `cn`，双轨发布用 `both`；
-- 变量 `CONFORMANCE_OVERSEAS_BASE`（可选）：海外轨地址，默认 `https://api.genz.ltd`；
+- 变量 `CONFORMANCE_OVERSEAS_BASE`（可选）：海外轨地址，默认 `https://api.szbolent.com`；
 - 大陆轨地址复用已有的 `DEPLOY106_HOST`。
 
 本地等价命令（在 `deploy-orchestrator` 仓根）：

@@ -2,7 +2,6 @@
   "gateway": "${CONFORMANCE_GATEWAY:-http://192.168.3.96:3333}",
   "allowed_origins": [
     "${CONFORMANCE_GATEWAY:-http://192.168.3.96:3333}",
-    "https://api.genz.ltd",
     "https://api.szbolent.com"
   ],
   "stub_marker": "legacy-stub",
@@ -129,7 +128,7 @@
     "overseas": {
       "id": "overseas",
       "label": "海外轨",
-      "base": "${CONFORMANCE_OVERSEAS_BASE:-https://api.genz.ltd}",
+      "base": "${CONFORMANCE_OVERSEAS_BASE:-https://api.szbolent.com}",
       "expect": {
         "deploy_track": "vultr",
         "llm_provider": "openai",
