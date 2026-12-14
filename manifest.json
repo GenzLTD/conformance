@@ -1,8 +1,9 @@
 {
-  "gateway": "http://192.168.3.96:3333",
+  "gateway": "${CONFORMANCE_GATEWAY:-http://192.168.3.96:3333}",
   "allowed_origins": [
-    "http://192.168.3.96:3333",
-    "https://api.genz.ltd"
+    "${CONFORMANCE_GATEWAY:-http://192.168.3.96:3333}",
+    "https://api.genz.ltd",
+    "https://api.szbolent.com"
   ],
   "stub_marker": "legacy-stub",
   "unregistered_probe": "/v1/__conformance_unregistered__",
@@ -110,14 +111,14 @@
     ]
   },
   "looma": {
-    "health": "http://127.0.0.1:5200/health",
+    "health": "${CONFORMANCE_LOOMA_HEALTH:-http://127.0.0.1:5200/health}",
     "expect_service": "looma-backend"
   },
   "tracks": {
     "cn": {
       "id": "cn",
       "label": "境内轨",
-      "base": "http://106.52.73.17",
+      "base": "${CONFORMANCE_CN_BASE:-http://106.52.73.17}",
       "expect": {
         "deploy_track": "looma",
         "llm_provider": "deepseek",
@@ -128,7 +129,7 @@
     "overseas": {
       "id": "overseas",
       "label": "海外轨",
-      "base": "https://api.genz.ltd",
+      "base": "${CONFORMANCE_OVERSEAS_BASE:-https://api.genz.ltd}",
       "expect": {
         "deploy_track": "vultr",
         "llm_provider": "openai",

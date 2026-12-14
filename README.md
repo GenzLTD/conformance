@@ -76,6 +76,22 @@ python3 run.py --record        # 重新记录 baseline（接口行为基线）
 - `report.json` — CI 消费
 - `baseline.json` — 上次每条路径的分类，用于漂移检测（第二次运行应 0 漂移）
 
+### 5.1 发布后置只读门禁（L0 / L7）
+
+只跑只读的两层，供 CI 在发布后自动执行；不需要本机那四棵树，也不需要本机栈：
+
+```bash
+python3 run.py --print-config --tracks cn          # 先看解析后的地址/期望（不发请求）
+python3 run.py --only L0,L7 --prod --tracks cn     # 106 单轨
+python3 run.py --only L0,L7 --prod --tracks cn,overseas   # 双轨（两轨 pin 已对齐时）
+```
+
+- 地址由 `CONFORMANCE_CN_BASE` / `CONFORMANCE_OVERSEAS_BASE` 注入，manifest 内写成 `${VAR:-默认值}`；
+- 单轨跳过 `same_keys` / 信封相等断言，避免"另一轨旧 pin"造成假红；
+- `--prod` 强制只读：不读本机树、不跑 L4/L6 写库。
+
+完整说明、CI 挂载方式与失败处置见 [`docs/POST_RELEASE_GATE.md`](docs/POST_RELEASE_GATE.md)。
+
 ## 六、必须人工的部分（脚本不假装能覆盖）
 
 1. **iOS / 鸿蒙真机与模拟器的 UI 行为**：登录、点按、页面跳转。工程无 UI 测试 target，模拟器钥匙串为加密 blob 无法注入假 token。
