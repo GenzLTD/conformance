@@ -18,8 +18,18 @@
 用法
   python3 run.py                 # 全量（含 L7，若 manifest 有 tracks）
   python3 run.py --only L0,L7    # 只跑双轨 health + 契约 diff
+  python3 run.py --only L0,L7 --prod --tracks cn
+                                 # 发布后置只读门禁：不读本机树、只验 106 一轨
+  python3 run.py --print-config  # 打印解析后的轨地址/期望后退出（不发请求）
   python3 run.py --record        # 用本次结果覆盖 baseline.json
   python3 run.py --purge         # 结束后删除夹具账号（默认保留以便复用）
+
+环境变量（manifest 内以 ${VAR:-默认值} 引用）
+  CONFORMANCE_MANIFEST        覆盖 manifest 路径（等价 --manifest）
+  CONFORMANCE_CN_BASE         大陆轨地址（默认 http://106.52.73.17）
+  CONFORMANCE_OVERSEAS_BASE   海外轨地址（默认 https://api.szbolent.com）
+  CONFORMANCE_GATEWAY         本机联调网关（默认 http://192.168.3.96:3333）
+  CONFORMANCE_LOOMA_HEALTH    looma /health（默认 http://127.0.0.1:5200/health）
 """
 
 from __future__ import annotations
@@ -39,10 +49,41 @@ from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-MANIFEST = json.loads((HERE / "manifest.json").read_text(encoding="utf-8"))
+MANIFEST_PATH = Path(os.environ.get("CONFORMANCE_MANIFEST") or (HERE / "manifest.json")).resolve()
 BASELINE = HERE / "baseline.json"
 
 CHECKS: list[dict] = []
+
+# ── manifest 加载：${VAR} / ${VAR:-默认值} 环境插值 ─────────────────────────
+# 只读门禁（L0/L7）需要按环境注入两轨地址（CI / 本地 / 换网段），
+# 但缺变量时必须**直接退出**，不能悄悄用占位地址给出假绿。
+_PLACEHOLDER = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+
+
+def _expand_env(value, where: str):
+    if isinstance(value, str):
+        def sub(m: re.Match) -> str:
+            name, default = m.group(1), m.group(2)
+            got = os.environ.get(name, "")
+            if got:
+                return got
+            if default is not None:
+                return default
+            raise SystemExit(f"manifest {where}: 环境变量 {name} 未设置，且没有 :- 默认值")
+        return _PLACEHOLDER.sub(sub, value)
+    if isinstance(value, list):
+        return [_expand_env(v, f"{where}[{i}]") for i, v in enumerate(value)]
+    if isinstance(value, dict):
+        return {k: _expand_env(v, f"{where}.{k}") for k, v in value.items()}
+    return value
+
+
+def load_manifest(path: Path) -> dict:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    return _expand_env(raw, str(path))
+
+
+MANIFEST = load_manifest(MANIFEST_PATH)
 
 
 def add(layer: str, target: str, expect: str, actual: str, verdict: str, note: str = "") -> None:
@@ -176,15 +217,20 @@ def _parse_health(body: str) -> dict:
         return {}
 
 
-def layer0_tracks() -> dict[str, dict]:
-    """双轨 /health：同 looma_sha + 区域期望字段（P1-1 / DoD-1 / DoD-5；v3.15）。"""
+def layer0_tracks(tracks: list[str] | None = None) -> dict[str, dict]:
+    """双轨 /health：同 looma_sha + 区域期望字段（P1-1 / DoD-1 / DoD-5；v3.15）。
+
+    tracks 只决定"验收哪几轨"：单轨模式（106 单独发布）跳过同源比对，但仍校验该轨
+    /health 与区域期望；双轨模式才断言 same_keys 相等，避免另一轨旧 pin 造成假红。
+    """
     tracks_cfg = MANIFEST.get("tracks")
     if not tracks_cfg:
         add("L0", "双轨 /health", "manifest.tracks", "未配置", "SKIP")
         return {}
 
+    keys = list(tracks) if tracks else [k for k in ("cn", "overseas") if k in tracks_cfg]
     healths: dict[str, dict] = {}
-    for key in ("cn", "overseas"):
+    for key in keys:
         t = tracks_cfg.get(key)
         if not t:
             add("L0", f"双轨 {key}", "已声明", "manifest 缺该轨", "FAIL")
@@ -204,41 +250,50 @@ def layer0_tracks() -> dict[str, dict]:
             actual = h.get(ek)
             add("L0", f"{label} 区域.{ek}", str(ev), str(actual),
                 "PASS" if actual == ev else "FAIL",
-                "区域配置差" if actual == ev else "与 manifest.tracks.expect 不符")
+                "" if actual == ev else "与 manifest.tracks.expect 不符")
 
     cn_h, ov_h = healths.get("cn") or {}, healths.get("overseas") or {}
-    if cn_h and ov_h:
-        same_keys = tracks_cfg.get("same_keys") or ["looma_sha"]
-        for k in same_keys:
-            a, b = cn_h.get(k), ov_h.get(k)
-            add("L0", f"双轨同源.{k}", "两轨相等", f"cn={a!r} overseas={b!r}",
-                "PASS" if a == b and a is not None else "FAIL")
-        region_keys = tracks_cfg.get("region_keys") or []
-        unexpected = []
-        for k in sorted(set(cn_h) | set(ov_h)):
-            if k in same_keys or k in region_keys:
-                continue
-            if cn_h.get(k) != ov_h.get(k):
-                unexpected.append(k)
-        add("L0", "双轨差异仅区域键", "非 region_keys 无差分",
-            "0 条意外差" if not unexpected else f"{len(unexpected)} 条：{unexpected}",
-            "PASS" if not unexpected else "WARN",
-            "region_keys=" + ",".join(region_keys[:6]) + ("…" if len(region_keys) > 6 else ""))
+    if len(keys) >= 2:
+        if not (cn_h and ov_h):
+            add("L0", "双轨同源", "两轨 /health 均可读", "有轨不可读，无法比对", "FAIL")
+        else:
+            same_keys = tracks_cfg.get("same_keys") or ["looma_sha"]
+            for k in same_keys:
+                a, b = cn_h.get(k), ov_h.get(k)
+                add("L0", f"双轨同源.{k}", "两轨相等", f"cn={a!r} overseas={b!r}",
+                    "PASS" if a == b and a is not None else "FAIL")
+            region_keys = tracks_cfg.get("region_keys") or []
+            unexpected = []
+            for k in sorted(set(cn_h) | set(ov_h)):
+                if k in same_keys or k in region_keys:
+                    continue
+                if cn_h.get(k) != ov_h.get(k):
+                    unexpected.append(k)
+            add("L0", "双轨差异仅区域键", "非 region_keys 无差分",
+                "0 条意外差" if not unexpected else f"{len(unexpected)} 条：{unexpected}",
+                "PASS" if not unexpected else "WARN",
+                "region_keys=" + ",".join(region_keys[:6]) + ("…" if len(region_keys) > 6 else ""))
+    else:
+        add("L0", "双轨同源", "两轨比对", "单轨模式，跳过", "SKIP",
+            f"只验收 {', '.join(keys)}；双轨发布请用 --tracks cn,overseas")
     return healths
 
 
-def layer0(prod: bool = False, prod_origin: str | None = None) -> None:
+def layer0(prod: bool = False, prod_origin: str | None = None, tracks: list[str] | None = None) -> None:
     if prod:
         # 收工态（三端已回生产入口）：本机栈可不启动，L0 改为只读探测生产入口。
         if prod_origin:
             st, body, _ = http(prod_origin.rstrip("/") + "/health")
             add("L0", "生产入口 /health", "200", f"{st}", "PASS" if st == 200 else "FAIL", prod_origin)
+        elif MANIFEST.get("tracks") and tracks:
+            add("L0", "生产入口 /health", "按轨探测", "以 --tracks 指定轨为准", "SKIP",
+                "只读门禁用轨地址，不依赖本机三端入口")
         else:
             add("L0", "生产入口 /health", "200", "(取不到统一入口)", "SKIP", "各端入口不一致")
         add("L0", "本机 gateway/en0/fallback/looma", "—", "SKIP", "SKIP",
             "生产态下本机栈可不启动；联调态复跑可得全量 L0")
         # 双轨始终只读探测（不写库），收工态也跑
-        layer0_tracks()
+        layer0_tracks(tracks)
         return
 
     st, body, _ = http("/health")
@@ -282,7 +337,7 @@ def layer0(prod: bool = False, prod_origin: str | None = None) -> None:
 
     # 联调态也可选跑双轨（只读），便于对照生产
     if MANIFEST.get("tracks"):
-        layer0_tracks()
+        layer0_tracks(tracks)
 
 
 def layer1() -> list[tuple[str, str]]:
@@ -563,17 +618,20 @@ def _envelope_slice(body: str, keys: list[str]) -> dict:
     return {k: j.get(k) for k in keys}
 
 
-def layer7() -> None:
-    """两轨契约信封 diff（P1-2 / DoD-2）：无授权请求，401/403 信封逐字比对。"""
+def layer7(tracks: list[str] | None = None) -> None:
+    """两轨契约信封 diff（P1-2 / DoD-2）：无授权请求，401/403 信封逐字比对。
+
+    单轨模式只验证该轨契约，不断言两轨信封相等（另一轨可能仍在旧 pin）。
+    """
     tracks_cfg = MANIFEST.get("tracks")
     if not tracks_cfg:
         add("L7", "两轨契约 diff", "manifest.tracks", "未配置", "SKIP")
         return
-    cn = tracks_cfg.get("cn") or {}
-    ov = tracks_cfg.get("overseas") or {}
-    if not cn.get("base") or not ov.get("base"):
-        add("L7", "两轨契约 diff", "cn+overseas base", "缺轨声明", "FAIL")
-        return
+    keys = list(tracks) if tracks else ["cn", "overseas"]
+    for key in keys:
+        if not (tracks_cfg.get(key) or {}).get("base"):
+            add("L7", "两轨契约 diff", f"{key}.base", "缺轨声明", "FAIL")
+            return
 
     probes = tracks_cfg.get("contract_probes") or []
     if not probes:
@@ -585,26 +643,32 @@ def layer7() -> None:
         method = probe.get("method", "GET")
         path = probe["path"]
         expect_st = int(probe.get("expect_status", 401))
-        keys = list(probe.get("envelope_keys") or ["error", "message"])
+        env_keys = list(probe.get("envelope_keys") or ["error", "message"])
         body = probe.get("body")
-        results = {}
-        for tkey, tcfg in (("cn", cn), ("overseas", ov)):
+        results: list[tuple[str, int, dict]] = []
+        for tkey in keys:
+            tcfg = tracks_cfg[tkey]
             url = tcfg["base"].rstrip("/") + path
             st, raw, _ = http(url, method=method, body=body, timeout=12)
-            results[tkey] = (st, _envelope_slice(raw, keys))
-            add("L7", f"{pid}@{tkey}", f"{expect_st}+信封", f"{st} {results[tkey][1]}",
+            env = _envelope_slice(raw, env_keys)
+            results.append((tkey, st, env))
+            add("L7", f"{pid}@{tkey}", f"{expect_st}+信封", f"{st} {env}",
                 "PASS" if st == expect_st else "FAIL", tcfg["base"])
-        (st_a, env_a), (st_b, env_b) = results["cn"], results["overseas"]
-        same = st_a == st_b == expect_st and env_a == env_b
-        add("L7", f"{pid} 两轨信封相等", "逐字相同",
-            "相等" if same else f"cn={env_a} | overseas={env_b}",
-            "PASS" if same else "FAIL")
+        if len(results) == 2:
+            (_, st_a, env_a), (_, st_b, env_b) = results
+            same = st_a == st_b == expect_st and env_a == env_b
+            add("L7", f"{pid} 两轨信封相等", "逐字相同",
+                "相等" if same else f"cn={env_a} | overseas={env_b}",
+                "PASS" if same else "FAIL")
+        else:
+            add("L7", f"{pid} 两轨信封相等", "两轨比对", "单轨模式，跳过", "SKIP",
+                f"只验收 {', '.join(keys)}")
 
 
 # ── 报告 ────────────────────────────────────────────────────────────────────
 
 
-def report(mode: str, strict: bool = False) -> int:
+def report(mode: str, strict: bool = False, tracks: list[str] | None = None) -> int:
     fails = [c for c in CHECKS if c["verdict"] == "FAIL"]
     warns = [c for c in CHECKS if c["verdict"] == "WARN"]
     unvs = [c for c in CHECKS if c["verdict"] == "UNVERIFIED"]
@@ -615,7 +679,11 @@ def report(mode: str, strict: bool = False) -> int:
         "# 三端一致性验收报告",
         "",
         f"- 时间：{datetime.now().astimezone().strftime('%Y-%m-%d %H:%M:%S %Z')}",
+        f"- manifest：`{MANIFEST_PATH}`",
         f"- 入口：`{MANIFEST['gateway']}`（模式：{mode}）",
+        *(["- 验收轨：" + "，".join(
+            f"{k}=`{((MANIFEST.get('tracks') or {}).get(k) or {}).get('base')}`" for k in tracks
+        )] if tracks else []),
         f"- 结论：**{'FAIL' if fails else 'PASS'}** — {len(passed)} 通过 / {len(warns)} 警告 / "
         f"{len(unvs)} 本地不可验证 / {len(skips)} 跳过 / {len(fails)} 失败",
         "",
@@ -640,23 +708,51 @@ def report(mode: str, strict: bool = False) -> int:
 
 
 def main() -> int:
+    global MANIFEST, MANIFEST_PATH
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", default="L0,L1,L2,L3,L4,L5,L6,L7")
     ap.add_argument("--record", action="store_true", help="用本次探测结果覆盖 baseline.json")
     ap.add_argument("--purge", action="store_true", help="结束后删除夹具账号")
     ap.add_argument("--strict", action="store_true", help="把 UNVERIFIED（落桩）也视为失败，用于真 looma 就绪后")
+    ap.add_argument("--prod", action="store_true",
+                    help="强制只读生产模式：不读本机树、跳过 L4/L6 写库（发布后置门禁用）")
+    ap.add_argument("--tracks", default="cn,overseas",
+                    help="只验收指定轨（cn / overseas / cn,overseas）；单轨时跳过同源与信封相等断言")
+    ap.add_argument("--manifest", default="", help="覆盖 manifest 路径（默认 CONFORMANCE_MANIFEST 或同目录 manifest.json）")
+    ap.add_argument("--print-config", action="store_true", help="打印解析后的轨配置后退出，不发起任何请求")
     args = ap.parse_args()
     want = {x.strip() for x in args.only.split(",")}
+
+    if args.manifest:
+        MANIFEST_PATH = Path(args.manifest).resolve()
+        MANIFEST = load_manifest(MANIFEST_PATH)
+
+    tracks = [t.strip() for t in args.tracks.split(",") if t.strip()]
+    bad_tracks = [t for t in tracks if t not in ("cn", "overseas")]
+    if not tracks or bad_tracks:
+        ap.error(f"--tracks 只接受 cn / overseas（收到 {args.tracks!r}）")
+
+    if args.print_config:
+        cfg = MANIFEST.get("tracks") or {}
+        resolved = {
+            k: {"base": (cfg.get(k) or {}).get("base"), "expect": (cfg.get(k) or {}).get("expect")}
+            for k in tracks
+        }
+        print(json.dumps({"manifest": str(MANIFEST_PATH), "tracks": resolved}, ensure_ascii=False, indent=2))
+        return 0
 
     if args.record and BASELINE.exists():
         BASELINE.unlink()
 
     # 模式判定提前：只读配置文件，不产生检查行。三端同指本机网关 = 联调态，否则收工/生产态。
-    early_vals = [v for _, v in _entry_origins() if v]
-    prod = not (early_vals and len(set(early_vals)) == 1 and early_vals[0] == MANIFEST["gateway"])
+    # --prod 跳过读取本机树：CI / 发布后置门禁没有那 4 棵树，也不该依赖它们。
+    early_vals = [] if args.prod else [v for _, v in _entry_origins() if v]
+    prod = args.prod or not (early_vals and len(set(early_vals)) == 1 and early_vals[0] == MANIFEST["gateway"])
 
     if "L0" in want:
-        layer0(prod=prod, prod_origin=(early_vals[0] if prod and early_vals and len(set(early_vals)) == 1 else None))
+        layer0(prod=prod,
+               prod_origin=(early_vals[0] if prod and early_vals and len(set(early_vals)) == 1 else None),
+               tracks=tracks)
     origin = None
     if "L1" in want:
         origins = layer1()
@@ -679,12 +775,13 @@ def main() -> int:
     if "L5" in want:
         layer5()
     if "L7" in want:
-        layer7()
+        layer7(tracks)
 
     mode = "联调态" if origin == MANIFEST["gateway"] else "非联调态"
     if MANIFEST.get("tracks") and ("L0" in want or "L7" in want):
-        mode = f"{mode}+双轨"
-    rc = report(mode, strict=args.strict)
+        mode = f"{mode}+{'双轨' if len(tracks) >= 2 else '单轨'}"
+    mode = f"{mode} tracks={','.join(tracks)}"
+    rc = report(mode, strict=args.strict, tracks=tracks)
 
     if args.purge and token:
         print("\n[--purge] 夹具账号需人工在库中清理：", MANIFEST["auth"]["email"], file=sys.stderr)

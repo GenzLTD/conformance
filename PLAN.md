@@ -1,5 +1,8 @@
 # 三端联调修订方案 v3.9（小程序端全链路通 + 身份面收口 + 三端问答查勘 + 兜底模型与密钥订正 + 审计落库与 provider 区域基线 + 配额闸门口径 + 内容层降级清零 + 配额日界 UTC + 鸿蒙编译闭环与缓存 TTL 口径）
 
+> **域名口径（2026-12）**：海外轨域名 `api.genz.ltd` 已废弃，本文历史记录中的该域名已统一改写为现行
+> `api.szbolent.com`；文中 `planetx.seed@genz.ltd` 是**夹具邮箱**，不随域名迁移改动。
+
 > 2026-11-14 12:45 – 11-15 07:4x 实测与执行记录。  
 > v2 提出方案；v2.1 记录身份迁移与 8 条 404 收敛；v2.2 补冒烟读侧的 3 步 401、纠正一处失实记录；  
 > v2.3 收窄「留 TODO」与「缺失 0」两处口径；v2.4 给 §2 的小程序行**标上克隆名**（两棵树改法不同）；  
@@ -407,7 +410,7 @@ L6 的 `PG ⊆ SQLite` 在 v2.9 后仍是 **缺失 0**（PG 30 / SQLite 57 有�
   暂存区为空、无未跟踪文件，因此丢弃不会带走任何其他改动。
 - 丢弃后 `git status` 空、`git diff origin/main` **零差异**，树 = `3c44a2f`。
 - 两条常量回到 HEAD 值：`USE_LOCAL_GATEWAY = false`、`LOCAL_GATEWAY_ORIGIN = 'http://127.0.0.1:3333'`。
-  **`LOCAL_GATEWAY_ORIGIN` 不改写成 `https://api.genz.ltd`**——生产源由 `PRODUCTION_ORIGIN`（`config.ts:107`）承担，
+  **`LOCAL_GATEWAY_ORIGIN` 不改写成 `https://api.szbolent.com`**——生产源由 `PRODUCTION_ORIGIN`（`config.ts:107`）承担，
   `API_ORIGIN = USE_LOCAL_GATEWAY ? LOCAL_GATEWAY_ORIGIN : PRODUCTION_ORIGIN`（`:115-117`），开关为 `false` 时自动走生产源。
 - 守卫复跑：**4 passed / 4 total**，与「改回 false 即全绿」的预期一致。
 
@@ -415,7 +418,7 @@ L6 的 `PG ⊆ SQLite` 在 v2.9 后仍是 **缺失 0**（PG 30 / SQLite 57 有�
 
 | 端 / 树 | 入口现状 | 工作区 |
 |---|---|---|
-| 小程序 主克隆 `planetx-miniprogram` | 已回生产（开关 `false`，`LOCAL_GATEWAY_ORIGIN` 仍是 `127.0.0.1:3333`，**未**改成 `api.genz.ltd`） | **干净**，= `origin/main` `3c44a2f` |
+| 小程序 主克隆 `planetx-miniprogram` | 已回生产（开关 `false`，`LOCAL_GATEWAY_ORIGIN` 仍是 `127.0.0.1:3333`，**未**改成 `api.szbolent.com`） | **干净**，= `origin/main` `3c44a2f` |
 | 小程序 `planetx-miniprogram-thomas` | **联调跑在这里**：开关 `true` + `http://192.168.3.96:3333` | **3 个 M**：`config.ts` 4/3、`cached-fetch.ts` 8/5、`project.config.json` 4/4 |
 | 鸿蒙 `PlanetX-harmony` / `-deveco` | 仍指 `http://192.168.3.96:3333`（`config.ts:13`） | 各 4 个 M，未提交 |
 | iOS `zervi-ios` | `Config.xcconfig:13` 仍是 `http:/$()/192.168.3.96:3333` | 未改动 |
@@ -424,7 +427,7 @@ L6 的 `PG ⊆ SQLite` 在 v2.9 后仍是 **缺失 0**（PG 30 / SQLite 57 有�
 **`-thomas` 也在未收工清单里**——它是现在唯一还连着 LAN 的联调机，所以「小程序已收工」这句话只对主克隆成立（§7.5）。
 
 > v2.9 补：验收器 L5 指回主克隆后，L1「三端入口两两相等」**如实 FAIL**，原因就是上表这处不一致
-> （小程序 `https://api.genz.ltd` vs 两鸿蒙与 iOS 的 `http://192.168.3.96:3333`）。
+> （小程序 `https://api.szbolent.com` vs 两鸿蒙与 iOS 的 `http://192.168.3.96:3333`）。
 > 把这两端也回生产源，这条会自然转绿；在此之前 FAIL 是正确读数，不要当回归。
 
 **遗留（v3.1 更新）**
@@ -538,7 +541,7 @@ register=201 → 伪造影射行 → /v1/resume/list = 409 {"error":"identity_co
    `planetx-miniprogram-thomas`（落后 14 笔的旧树，开关仍是 `true`），所以一直报「联调态应红」。
    已改为主克隆 `planetx-miniprogram`，L5 现在按收工态判定 **PASS（exit=0，4 通过）**。
 2. **L1 从此如实报错**：指向主克隆后，「三端入口两两相等」**FAIL**——
-   小程序已回生产源 `https://api.genz.ltd`，iOS 与鸿蒙仍指 `http://192.168.3.96:3333`。
+   小程序已回生产源 `https://api.szbolent.com`，iOS 与鸿蒙仍指 `http://192.168.3.96:3333`。
    这不是脚本回归，是**三端确实不一致**：只收工了一端。要么把 iOS/鸿蒙也收工，要么把小程序切回联调，
    两者都不做时这条 FAIL 是对的。
 
@@ -620,7 +623,7 @@ SQLite users 72 → 72   delta=0        ← 登录未建号
 
 | 树 | 开关 | 目标源 | 在开发者工具里的后果 |
 |---|---|---|---|
-| `planetx-miniprogram`（主克隆） | `false` | `https://api.genz.ltd` | **静默打生产**，界面上看不出区别 |
+| `planetx-miniprogram`（主克隆） | `false` | `https://api.szbolent.com` | **静默打生产**，界面上看不出区别 |
 | `planetx-miniprogram-thomas` | `true` | `http://192.168.3.96:3333` | 打本机网关，才是联调 |
 
 主克隆已收工、工作区零差异，所以切过去**不会有任何 diff 提示**——只能靠看 looma 日志或网络面板分辨。
@@ -1198,7 +1201,7 @@ Chroma 打不开（§8.6）；要让 RAG 真工作必须**在普通终端起**�
 | **问答栏** | v3.4 已 HTTP 通 + 内容通 | ✅ **200 / 1.57 s**，`intent=rag`、`mode=chat`、`answer_len=152`、**`sources_n=3`**，内容与 §8.11 经网关复测同源（v3.0 栈此处是 **502 Connection refused :8010**） |
 | 身份口径 | §7.6 两账号不可比 | ✅ `resume/list` 0 vs 4；`quota` 全 99999 vs `job_match 5 / ask 30 / resume_parse 3 / rag 10` |
 | 提交账 | `zervi-rust` HEAD=`509aab9`=`origin/main`；conformance `81d2bb0` | ✅ 一致，工作区干净 |
-| 验收器 | 29 / 3 / 1，唯一 FAIL = L1 入口不等 | ✅ 可重复，唯一 FAIL 仍为 L1（`192.168.3.96:3333` vs `api.genz.ltd`） |
+| 验收器 | 29 / 3 / 1，唯一 FAIL = L1 入口不等 | ✅ 可重复，唯一 FAIL 仍为 L1（`192.168.3.96:3333` vs `api.szbolent.com`） |
 | 新事实 | —（PLAN 未记） | ⚠️ `beta_free` 当日 `ask` **30/30 满**，未缓存提问 **429**；且 `/v1/ask` 还要求 `ask_rag` 授权（§7.7） |
 
 **一句话结论（v3.1）**：问答栏的**阻断点不在 tatha**，在「网关把 `/v1/ask` 特判给了一个契约相反且没有模型的上游」；
@@ -1321,9 +1324,9 @@ HID 点击也进不了远程 framebuffer，这三栏未能手点截图。已覆�
 
 | 树 | 收起的改动 | 收工后入口 |
 |---|---|---|
-| `-thomas` | 3 M（config.ts / cached-fetch.ts 文档修正 / project.config.json） | `https://api.genz.ltd`（`USE_LOCAL_GATEWAY=false`） |
-| iOS | 2 M（APIClient.swift isLocal / Config.xcconfig） | `SERVER_BASE_URL = https:/$()/api.genz.ltd` |
-| 鸿蒙主克隆 | 2 M（HarmonyNetworkAdapter.ets / config.ts） | `LOOMA_BASE = 'https://api.genz.ltd'` |
+| `-thomas` | 3 M（config.ts / cached-fetch.ts 文档修正 / project.config.json） | `https://api.szbolent.com`（`USE_LOCAL_GATEWAY=false`） |
+| iOS | 2 M（APIClient.swift isLocal / Config.xcconfig） | `SERVER_BASE_URL = https:/$()/api.szbolent.com` |
+| 鸿蒙主克隆 | 2 M（HarmonyNetworkAdapter.ets / config.ts） | `LOOMA_BASE = 'https://api.szbolent.com'` |
 
 **deveco 对齐一次完成**：备份 patch（108 行）后 `git reset --hard origin/main` 快进 23 笔，
 现 `HEAD == origin/main == d9c52e6`，工作区干净、生产地址生效——「落后 21/23 笔」与「4 个 M」两笔账同时清零。
@@ -1351,15 +1354,15 @@ HID 点击也进不了远程 framebuffer，这三栏未能手点截图。已覆�
 
 | 轨 | 入口 | deploy_track | git_commit | llm | /v1/mbti |
 |---|---|---|---|---|---|
-| **api.genz.ltd**（三端客户端所指） | Cloudflare 代理（172.67.x / 104.21.x） | `vultr` | `eb7b258` | **openai + ollama**（海外基线 ✅） | **404** |
+| **api.szbolent.com**（三端客户端所指） | Cloudflare 代理（172.67.x / 104.21.x） | `vultr` | `eb7b258` | **openai + ollama**（海外基线 ✅） | **404** |
 | **106.52.73.17**（e2e 巡检目标） | nginx 直连 | `looma` | `62cfa10` = `origin/feat/core-selfcontained` tip | deepseek + ollama | 404 |
 
 - 契约一致性 ✅：生产 `ask` 未授权 → 403 `consent_required`（`ask_rag`，与本地逐字一致）；
   `auth/profile` 未授权 → 401 `unauthorized`。三端契约在生产上成立。
 - **生产缺口 ①（新发现）**：`/v1/mbti`、`/v1/auth/verify` 两轨都 404——**tatha 的端点没有上生产**。
   本地网关有 tatha 路由，生产网关没有。三端客户端若在生产环境用 MBTI 会 404。
-  `/v1/endpoints`（api.genz.ltd）列 33 组端点，无 mbti。
-- **生产缺口 ②（溯源）**：`eb7b258`（api.genz.ltd 后端）在 GenzLTD/looma-zervi（GitHub）与
+  `/v1/endpoints`（api.szbolent.com）列 33 组端点，无 mbti。
+- **生产缺口 ②（溯源）**：`eb7b258`（api.szbolent.com 后端）在 GenzLTD/looma-zervi（GitHub）与
   szbenyx/looma-zervi（Gitee）**全部 ref 中都不存在**——生产部署的代码出处不明，需确认 Vultr 部署源。
 - 106 侧 `/v1/endpoints` 返回非 JSON（巡检模式只读可用 `CANARY_PASSWORD` 走 e2e，本轮无口令未跑）。
 
@@ -1387,14 +1390,14 @@ v3.8 遗留「旧 build-profile.json5 含签名口令仍在远端历史」——
 **收工完成：三端 + deveco 四棵树全部回生产入口，验收器收工态 13/4/0 全绿，L1 首次转绿——
 「联调口径下的一致性成立」升级为「同源配置一致性成立」。** 生产只读复验：契约层成立
 （403/401 信封逐字一致），但有两个生产缺口待办——① tatha 端点未上生产（`/v1/mbti` 404）；
-② api.genz.ltd 后端 `eb7b258` 溯源不明。「签名口令历史」拍板项经 pickaxe 实测消解，
+② api.szbolent.com 后端 `eb7b258` 溯源不明。「签名口令历史」拍板项经 pickaxe 实测消解，
 无需改写历史。三端联调的一致性结论至此**在配置与契约两层都带实证地成立**。
 
 ## 11. 临时切 106 的独立 e2e 轮（v3.10，2026-11-15 08:13–08:30）
 
 四棵树入口临时改指 `http://106.52.73.17`（nginx 直连，绕 Cloudflare），跑完已全部恢复
-`https://api.genz.ltd` 并复跑收工态 L0/L1/L5 全绿。恢复后复核（08:13）：小程序 `USE_LOCAL_GATEWAY=false`、
-iOS `SERVER_BASE_URL = https:/$()/api.genz.ltd`、两鸿蒙 `LOOMA_BASE = 'https://api.genz.ltd'`，
+`https://api.szbolent.com` 并复跑收工态 L0/L1/L5 全绿。恢复后复核（08:13）：小程序 `USE_LOCAL_GATEWAY=false`、
+iOS `SERVER_BASE_URL = https:/$()/api.szbolent.com`、两鸿蒙 `LOOMA_BASE = 'https://api.szbolent.com'`，
 四树 `git status` 干净（仅 zervi-ios 遗留未跟踪 `?? .hvigor/`，见 §9 可选 gitignore 项）。
 
 ### 11.1 conformance（联调态，入口临时=106）：20 PASS / 2 WARN / 5 FAIL
@@ -1480,7 +1483,7 @@ ask 链路：`get_brain()`（thomas_core/brain.py 注入点）→ `dispatch()` �
 ## 12. 双轨化路线图（v3.11，2026-11-15 定稿）
 
 **目标形态**：一份代码（main @ release tag）+ 两套区域配置（CN / OVERSEAS）+ 两台真机
-（106=境内轨、api.genz.ltd=海外轨）+ 一个双轨验收器。原则：**代码同源、配置分区、验收双轨**——
+（106=境内轨、api.szbolent.com=海外轨）+ 一个双轨验收器。原则：**代码同源、配置分区、验收双轨**——
 任何两轨差异必须可归因到区域配置，而不是版本漂移。当前差距：SG=eb7b258（溯源不明）、
 106=62cfa10（不含 ops 修复）、ask 500 阻断、验收器只测 SG。
 
@@ -1501,7 +1504,7 @@ ask 链路：`get_brain()`（thomas_core/brain.py 注入点）→ `dispatch()` �
 
 | # | 动作 | 判据 / 备注 |
 |---|---|---|
-| P1-1 | `run.py` 双轨化 | manifest 声明两轨端点（cn=106 / overseas=api.genz.ltd），每轨各出一份读数，
+| P1-1 | `run.py` 双轨化 | manifest 声明两轨端点（cn=106 / overseas=api.szbolent.com），每轨各出一份读数，
   报告标注轨名；消除「收工态永远只测 SG」的盲区 |
 | P1-2 | 新增 L7「两轨契约信封 diff」 | 同一组无授权请求打两轨，401/403 信封逐字比对——
   本轮手工做的验证（§10.3 / §11.4）固化成自动检查 |
@@ -1627,7 +1630,7 @@ DoD-5 区域差异仅剩 LLM/支付/QCC ✅；DoD-2（run.py 双轨读数）与 
 ### 12.7 P1-1/P1-2 落地与双轨首轮验收（v3.14，2026-11-15 09:11）
 
 **P1-1 / P1-2 已落地**（`conformance/`）：
-- `manifest.json` 新增 `tracks`：`cn=http://106.52.73.17` / `overseas=https://api.genz.ltd`，
+- `manifest.json` 新增 `tracks`：`cn=http://106.52.73.17` / `overseas=https://api.szbolent.com`，
   声明 `expect`（deploy_track / llm_provider / qcc）、`same_keys`、`region_keys`、`contract_probes`；
 - `run.py`：L0 增 `layer0_tracks()`（双轨 /health 同源 + 区域期望 + 非 region 差分 WARN）；
   新增 **L7** `layer7()`（无授权 profile 401 / ask 403 信封逐字比对）；默认 `--only` 含 L7。
@@ -1643,7 +1646,7 @@ PASS — 33 通过 / 0 警告 / 0 不可验证 / 1 跳过 / 0 失败
 | L0 双轨同源 `git_commit` | ✅ 两轨 = `381042d…`（DoD-1） |
 | L0 区域期望 | ✅ cn=looma/deepseek/qcc=true；overseas=vultr/openai/qcc=false（DoD-5） |
 | L0 非 region 差分 | ✅ 0 条意外差 |
-| L1 三端入口 | ✅ 全等 `https://api.genz.ltd` |
+| L1 三端入口 | ✅ 全等 `https://api.szbolent.com` |
 | L5 收工守卫 | ✅ exit=0 |
 | L7 auth/profile 未授权 | ✅ 两轨 401 信封逐字相同 |
 | L7 ask 未授权 | ✅ 两轨 403 `consent_required`/`ask_rag`/`grant_consent` 逐字相同 |
